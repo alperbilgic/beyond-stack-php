@@ -304,7 +304,7 @@ final class CapabilityLibrary
                 customSkillName: null,
                 requiredLevel: SkillLevel::WorkIndependently,
                 reason: 'The outcome stores tasks in a relational database and queries them with SQL.',
-                essential: true,
+                essential: false,
                 prerequisiteKeys: [],
                 exercises: self::exercises(
                     new ExerciseTemplate(
@@ -318,8 +318,8 @@ final class CapabilityLibrary
                     new ExerciseTemplate(
                         ExerciseVariant::Practice,
                         'Store tasks in the database',
-                        'Store tasks in SQLite with a migration and return them from GET /tasks with a query.',
-                        'Tasks saved through the API are still listed after the server restarts.',
+                        'Create a tasks table in SQLite with a migration, insert two tasks, and return them from GET /tasks with a query.',
+                        'GET /tasks returns the two inserted tasks from the database, and they are still listed after the server restarts.',
                         40,
                         'The outcome keeps tasks between requests, so this practises {skill} storage and queries.',
                     ),
@@ -460,9 +460,13 @@ final class CapabilityLibrary
         return $ordered;
     }
 
+    /**
+     * The one slug rule for skill-backed outcome keys. "+" and "#" are spelled
+     * out so C++ and C# stay distinct; an all-symbol name falls back to a hash.
+     */
     private function slug(string $name): string
     {
-        $slug = Str::slug($name);
+        $slug = Str::slug(strtr($name, ['+' => ' plus ', '#' => ' sharp ']));
 
         return $slug !== '' ? $slug : substr(sha1(mb_strtolower($name)), 0, 8);
     }

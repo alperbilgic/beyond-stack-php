@@ -32,8 +32,8 @@ final readonly class Capability
         public array $exercises,
     ) {}
 
-    public function exercise(ExerciseVariant $variant): ?ExerciseTemplate
+    public function exercise(ExerciseVariant $v): ?ExerciseTemplate
     {
-        return $this->exercises[$variant->value] ?? null;
+        return $this->exercises[$v->value] ?? null;
     }
 }

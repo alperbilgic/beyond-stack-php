@@ -61,7 +61,7 @@ class CapabilityLibraryTest extends TestCase
 
     public function test_prerequisites_are_added_transitively(): void
     {
-        $keys = $this->keys($this->lib->matchOutcome('Add a task with a POST request'));
+        $keys = $this->keys($this->lib->matchOutcome('Add a task'));
 
         $this->assertSame(['http:request-basics', 'laravel:list-endpoint', 'laravel:create-endpoint'], $keys);
     }
@@ -82,6 +82,24 @@ class CapabilityLibraryTest extends TestCase
         $this->assertInstanceOf(Capability::class, $sql);
         $this->assertSame('The outcome stores tasks in a relational database and queries them with SQL.', $sql->reason);
         $this->assertSame(['SQL'], $sql->catalogSkillNames);
+        $this->assertFalse($sql->essential);
+    }
+
+    public function test_sql_practice_writes_the_tasks_it_reads_back(): void
+    {
+        $practice = $this->lib->get('sql:task-storage')->exercise(ExerciseVariant::Practice);
+
+        $this->assertNotNull($practice);
+        $this->assertStringContainsString('insert two tasks', $practice->exercise);
+        $this->assertStringContainsString('two inserted tasks', $practice->completionCriterion);
+    }
+
+    public function test_exercise_accepts_the_contract_named_argument(): void
+    {
+        $intro = $this->lib->get('http:request-basics')->exercise(v: ExerciseVariant::Intro);
+
+        $this->assertNotNull($intro);
+        $this->assertSame(15, $intro->minutes);
     }
 
     public function test_adding_authentication(): void
@@ -212,10 +230,32 @@ class CapabilityLibraryTest extends TestCase
         $this->assertStringContainsString('Render a task list with htmx', $practice->exercise);
     }
 
+    public function test_symbol_skills_get_distinct_keys(): void
+    {
+        $this->assertSame('skill:c-plus-plus', $this->lib->genericFor('C++')->key);
+        $this->assertSame('skill:c-sharp', $this->lib->genericFor('C#')->key);
+        $this->assertSame('skill:net', $this->lib->genericFor('.NET')->key);
+        $this->assertSame('custom:c-plus-plus', $this->lib->customFor('C++', 'Ship it')->key);
+        $this->assertSame('custom:c-sharp', $this->lib->customFor('C#', 'Ship it')->key);
+    }
+
+    public function test_every_catalog_skill_gets_a_distinct_generic_key(): void
+    {
+        $json = file_get_contents(dirname(__DIR__, 3).'/skills.json');
+        $this->assertIsString($json);
+        /** @var list<array{name: string}> $skills */
+        $skills = json_decode($json, true, flags: JSON_THROW_ON_ERROR);
+
+        $keys = array_map(fn (array $s) => $this->lib->genericFor($s['name'])->key, $skills);
+
+        $this->assertCount(100, $keys);
+        $this->assertSame($keys, array_values(array_unique($keys)));
+    }
+
     public function test_slug_never_empty(): void
     {
-        $this->assertNotSame('skill:', $this->lib->genericFor('+++')->key);
-        $this->assertNotSame('custom:', $this->lib->customFor('+++', 'Ship it')->key);
+        $this->assertNotSame('skill:', $this->lib->genericFor('!!!')->key);
+        $this->assertNotSame('custom:', $this->lib->customFor('!!!', 'Ship it')->key);
     }
 
     public function test_keyword_matching_is_case_insensitive_and_whole_word(): void
