@@ -791,6 +791,40 @@ class GapPageTest extends TestCase
         $this->post(route('path.build', $goal))->assertRedirect(route('learners.index'));
     }
 
+    public function test_build_my_path_refuses_to_create_a_zero_step_path_when_all_items_are_excluded(): void
+    {
+        $learner = $this->learner();
+        $goal = $this->goalFor($learner, 'Build a Laravel API that lists tasks.');
+        $this->get(route('gap.show', $goal))->assertOk();
+
+        foreach ($goal->requirements()->get() as $requirement) {
+            $this->post(route('gap.exclude', [$goal, $requirement->id]));
+        }
+
+        $this->post(route('path.build', $goal))
+            ->assertRedirect(route('gap.show', $goal))
+            ->assertSessionHas('status', 'Every in-scope skill is already covered or out of scope. Add a skill or refine the outcome before building your path.');
+
+        $this->assertSame(0, $goal->paths()->count());
+        $this->assertSame(GoalStatus::Draft, $goal->refresh()->status);
+    }
+
+    public function test_build_my_path_refuses_to_create_a_zero_step_path_when_outcome_is_fully_covered(): void
+    {
+        $learner = $this->learner();
+        $this->knows($learner, 'Laravel', SkillLevel::WorkIndependently, 'Built a task API in Laravel');
+        $this->knows($learner, 'PHP', SkillLevel::WorkIndependently);
+        $this->knows($learner, 'REST API', SkillLevel::WorkIndependently, 'Built REST endpoints');
+        $goal = $this->goalFor($learner, self::TASK_API);
+
+        $this->post(route('path.build', $goal))
+            ->assertRedirect(route('gap.show', $goal))
+            ->assertSessionHas('status', 'Every in-scope skill is already covered or out of scope. Add a skill or refine the outcome before building your path.');
+
+        $this->assertSame(0, $goal->paths()->count());
+        $this->assertSame(GoalStatus::Draft, $goal->refresh()->status);
+    }
+
     /**
      * A goal with one requirement to practise (list), one uncertain (HTTP
      * basics), one carried over (SQL) and one out of scope (create).

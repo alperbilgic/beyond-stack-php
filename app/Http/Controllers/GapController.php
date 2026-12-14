@@ -102,6 +102,16 @@ final class GapController extends Controller
         $db = $goalModel->getConnection();
         $report = $this->retryOnContention($db, fn (): GapReport => $this->gap->recalculate($goalModel));
 
+        if ($report->items === []) {
+            return redirect()->route('gap.show', $goalModel)
+                ->with('status', 'Add at least one target skill or write a more specific outcome before building your path.');
+        }
+
+        if ($report->actionable() === []) {
+            return redirect()->route('gap.show', $goalModel)
+                ->with('status', 'Every in-scope skill is already covered or out of scope. Add a skill or refine the outcome before building your path.');
+        }
+
         // Generated outside any transaction, persisted only while the goal is
         // not completed and its gap is still the one the exercises came from.
         // The gap is derived afresh, so an outcome saved meanwhile (which does
