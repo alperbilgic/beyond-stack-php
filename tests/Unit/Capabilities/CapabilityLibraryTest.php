@@ -383,4 +383,44 @@ class CapabilityLibraryTest extends TestCase
             $this->lib->customFor('Kafka', 'Build a queue'),
         ];
     }
+
+    public function test_outcome_concept_skills_maps_platform_iac_and_cicd_concepts_to_catalog_names(): void
+    {
+        $library = new CapabilityLibrary;
+
+        $outcome = 'Build and document a small platform that deploys a containerized application using infrastructure as code and a basic CI/CD pipeline. I want to be able to work as a Forward Deployed Engineer and a Platforms Engineer.';
+
+        $skills = $library->outcomeConceptSkills($outcome);
+
+        $this->assertSame(['Docker', 'Terraform', 'GitHub Actions', 'DevOps'], $skills);
+        $this->assertSame([], $library->outcomeConceptSkills('Build a homepage that greets visitors.'));
+    }
+
+    public function test_outcome_skill_for_keeps_generic_key_with_outcome_reason(): void
+    {
+        $library = new CapabilityLibrary;
+
+        $capability = $library->outcomeSkillFor('Docker');
+
+        $this->assertSame('skill:docker', $capability->key);
+        $this->assertSame(['Docker'], $capability->catalogSkillNames);
+        $this->assertSame('The stated outcome calls for Docker.', $capability->reason);
+        $this->assertFalse($capability->essential);
+    }
+
+    public function test_outcome_fallback_for_returns_deterministic_outcome_keyed_capability(): void
+    {
+        $library = new CapabilityLibrary;
+
+        $first = $library->outcomeFallbackFor('Build a WebAssembly audio synthesizer that plays a sine wave.');
+        $sameWhitespace = $library->outcomeFallbackFor("  Build   a WebAssembly audio synthesizer that plays a sine wave.\n");
+        $different = $library->outcomeFallbackFor('Build a WebAssembly MIDI sequencer that exports WAV files.');
+
+        $this->assertStringStartsWith('outcome:', $first->key);
+        $this->assertSame($first->key, $sameWhitespace->key);
+        $this->assertNotSame($first->key, $different->key);
+        $this->assertSame('Outcome milestone', $first->customSkillName);
+        $this->assertTrue($first->essential);
+        $this->assertNotNull($first->exercise(ExerciseVariant::Practice));
+    }
 }

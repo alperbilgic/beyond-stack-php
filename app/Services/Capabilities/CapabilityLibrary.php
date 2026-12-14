@@ -36,6 +36,25 @@ final class CapabilityLibrary
      */
     private const BUILD_VERBS = ['build', 'create', 'implement', 'write', 'ship', 'make', 'develop'];
 
+    /**
+     * Domain-concept keywords in a non-curated outcome mapped to exact catalog
+     * skill names. Kept out of SkillMatcher::ALIASES so CV extraction never
+     * infers skills from generic prose words such as "platform" or "container".
+     *
+     * @var array<string, list<string>>
+     */
+    private const OUTCOME_CONCEPT_SKILLS = [
+        'Docker' => ['container', 'containers', 'containerized', 'containerised', 'containerize', 'containerise', 'dockerfile'],
+        'Terraform' => ['infrastructure as code', 'iac', 'terraform'],
+        'GitHub Actions' => ['ci/cd', 'ci cd', 'cicd', 'continuous integration', 'continuous delivery', 'continuous deployment', 'pipeline', 'pipelines'],
+        'DevOps' => ['platform engineer', 'platforms engineer', 'platform engineering', 'devops', 'sre', 'site reliability'],
+        'Kubernetes' => ['kubernetes', 'k8s', 'orchestration', 'helm', 'cluster'],
+        'Linux' => ['linux', 'bash', 'shell scripting'],
+        'AWS' => ['aws', 'amazon web services', 'cloud infrastructure'],
+        'PostgreSQL' => ['postgres', 'postgresql'],
+        'REST API' => ['web service', 'web services', 'microservice', 'microservices'],
+    ];
+
     /** @var array<string, Capability>|null */
     private ?array $capabilities = null;
 
@@ -197,6 +216,73 @@ final class CapabilityLibrary
                     ],
                 ),
             ),
+        );
+    }
+
+    /**
+     * Exact catalog skill names implied by domain concepts in an outcome that
+     * did not match the curated capability set.
+     *
+     * @return list<string>
+     */
+    public function outcomeConceptSkills(string $outcome): array
+    {
+        if (trim($outcome) === '') {
+            return [];
+        }
+
+        $matched = [];
+        foreach (self::OUTCOME_CONCEPT_SKILLS as $skillName => $keywords) {
+            if ($this->mentionsAny($outcome, $keywords)) {
+                $matched[] = $skillName;
+            }
+        }
+
+        return $matched;
+    }
+
+    /**
+     * A generic capability for a catalog skill inferred from the stated outcome.
+     */
+    public function outcomeSkillFor(string $skillLabel): Capability
+    {
+        $label = trim($skillLabel);
+        $generic = $this->genericFor($label);
+
+        return new Capability(
+            key: $generic->key,
+            title: $generic->title,
+            keywords: $generic->keywords,
+            catalogSkillNames: $generic->catalogSkillNames,
+            customSkillName: $generic->customSkillName,
+            requiredLevel: $generic->requiredLevel,
+            reason: "The stated outcome calls for {$label}.",
+            essential: false,
+            prerequisiteKeys: $generic->prerequisiteKeys,
+            exercises: $generic->exercises,
+        );
+    }
+
+    /**
+     * Deterministic fallback capability for a non-empty outcome that matches no
+     * curated capability, catalog skill or target requirement.
+     */
+    public function outcomeFallbackFor(string $outcome): Capability
+    {
+        $normalized = mb_strtolower((string) preg_replace('/\s+/u', ' ', trim($outcome)));
+        $custom = $this->customFor('Outcome milestone', $outcome);
+
+        return new Capability(
+            key: 'outcome:'.substr(hash('sha256', $normalized), 0, 12),
+            title: $custom->title,
+            keywords: [],
+            catalogSkillNames: [],
+            customSkillName: $custom->customSkillName,
+            requiredLevel: $custom->requiredLevel,
+            reason: 'The stated outcome needs hands-on practice to build and demonstrate it.',
+            essential: true,
+            prerequisiteKeys: [],
+            exercises: $custom->exercises,
         );
     }
 

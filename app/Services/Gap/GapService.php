@@ -164,9 +164,12 @@ final class GapService
 
     /**
      * The requirements the goal should have: the outcome's capabilities, then
-     * the learner's target and added rows. A target the outcome covers is
-     * kept (the report hides it while the outcome covers it), so editing the
-     * outcome later never loses it.
+     * the learner's target and added rows. When the outcome matches no curated
+     * capability, catalog skills named or implied by the outcome are derived
+     * next, and a non-empty outcome with no targets at all falls back to a
+     * deterministic outcome capability. A target the outcome covers is kept
+     * (the report hides it while the outcome covers it), so editing the outcome
+     * later never loses it.
      *
      * @param  list<GoalRequirement>  $existing
      * @return list<PlanEntry>
@@ -174,13 +177,19 @@ final class GapService
     private function plan(array $existing, string $outcome): array
     {
         $byKey = [];
+        $nonOutcomeSkillIds = [];
         foreach ($existing as $row) {
             $byKey[$row->capability_key] ??= $row;
+            if (self::source($row->source) !== RequirementSource::Outcome && $row->skill_id !== null) {
+                $nonOutcomeSkillIds[(int) $row->skill_id] = true;
+            }
         }
 
         $entries = [];
         $used = [];
-        foreach ($this->library->matchOutcome($outcome) as $capability) {
+        $curated = $this->library->matchOutcome($outcome);
+
+        foreach ($curated as $capability) {
             $row = $byKey[$capability->key] ?? null;
             if ($row !== null) {
                 $used[$row->id] = true;
@@ -195,6 +204,27 @@ final class GapService
             ];
         }
 
+        if ($curated === [] && trim($outcome) !== '') {
+            foreach ($this->outcomeCatalogSkills($outcome) as $skill) {
+                $capability = $this->library->outcomeSkillFor($skill->name);
+                $row = $byKey[$capability->key] ?? null;
+                // A non-curated target or added row (such as a relinked custom proposal) keeps its own key.
+                if ($row === null && isset($nonOutcomeSkillIds[(int) $skill->id])) {
+                    continue;
+                }
+                if ($row !== null) {
+                    $used[$row->id] = true;
+                }
+                $entries[$capability->key] = [
+                    'capability' => $capability,
+                    'row' => $row,
+                    'source' => $row !== null ? self::source($row->source) : RequirementSource::Outcome,
+                    'skillId' => $skill->id,
+                    'customName' => null,
+                ];
+            }
+        }
+
         foreach ($existing as $row) {
             if (isset($used[$row->id]) || self::source($row->source) === RequirementSource::Outcome) {
                 continue;
@@ -206,7 +236,49 @@ final class GapService
             }
         }
 
+        if ($entries === [] && trim($outcome) !== '') {
+            $fallback = $this->library->outcomeFallbackFor($outcome);
+            $row = $byKey[$fallback->key] ?? null;
+            $entries[$fallback->key] = [
+                'capability' => $fallback,
+                'row' => $row,
+                'source' => $row !== null ? self::source($row->source) : RequirementSource::Outcome,
+                'skillId' => null,
+                'customName' => $fallback->customSkillName,
+            ];
+        }
+
         return array_values($entries);
+    }
+
+    /**
+     * Catalog skills directly mentioned in the outcome followed by skills
+     * implied by domain concepts, deduplicated in order.
+     *
+     * @return list<Skill>
+     */
+    private function outcomeCatalogSkills(string $outcome): array
+    {
+        $skills = [];
+        $seen = [];
+
+        foreach ($this->matcher->findInText($outcome) as $skill) {
+            $id = (int) $skill->id;
+            if (! isset($seen[$id])) {
+                $seen[$id] = true;
+                $skills[] = $skill;
+            }
+        }
+
+        foreach ($this->library->outcomeConceptSkills($outcome) as $name) {
+            $skill = $this->skillNamed($name);
+            if ($skill !== null && ! isset($seen[(int) $skill->id])) {
+                $seen[(int) $skill->id] = true;
+                $skills[] = $skill;
+            }
+        }
+
+        return $skills;
     }
 
     /**
