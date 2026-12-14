@@ -52,6 +52,33 @@ class CvImportFlowTest extends TestCase
             ->assertDontSee("We couldn't read any skills", false);
     }
 
+    public function test_import_page_offers_three_sources_with_labels(): void
+    {
+        $document = new \DOMDocument;
+        @$document->loadHTML('<?xml encoding="utf-8">'.$this->get(route('profile.import'))->assertOk()->getContent());
+        $xpath = new \DOMXPath($document);
+
+        foreach (['cv_file', 'cv_text', 'sample'] as $field) {
+            $controls = $xpath->query("//*[@name='{$field}']");
+            $this->assertNotFalse($controls);
+            $this->assertGreaterThan(0, $controls->length, $field);
+
+            foreach ($controls as $control) {
+                $this->assertInstanceOf(\DOMElement::class, $control);
+                $labels = $xpath->query("//label[@for='{$control->getAttribute('id')}'] | ancestor::label", $control);
+                $this->assertNotFalse($labels);
+                $this->assertSame(1, $labels->length, "{$field} has one label");
+                $label = $labels->item(0);
+                $this->assertInstanceOf(\DOMElement::class, $label);
+                $this->assertNotSame('', trim($label->textContent), "{$field} label has text");
+                $this->assertStringNotContainsString('sr-only', $label->getAttribute('class'));
+            }
+        }
+
+        // The samples are a choice with one preselected, so a plain submit always sends one.
+        $this->assertSame(1.0, $xpath->evaluate("count(//input[@name='sample' and @type='radio' and @checked])"));
+    }
+
     public function test_paste_text_shows_editable_draft(): void
     {
         $this->post(route('profile.import.store'), ['cv_text' => self::QUOTABLE])

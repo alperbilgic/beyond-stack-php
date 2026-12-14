@@ -6,7 +6,7 @@
 <style>
     /* Long unbroken skill names must wrap at 360 px instead of widening the page. */
     .proposal,
-    .proposal h3 {
+    .proposal h2 {
         min-width: 0;
         overflow-wrap: anywhere;
     }
@@ -14,20 +14,36 @@
     .proposal select {
         max-width: 100%;
     }
+
+    .proposal .form-inline {
+        align-items: flex-end;
+    }
+
+    .proposal .form-field {
+        flex: 1 1 16rem;
+        min-width: 0;
+    }
 </style>
 @endpush
 
 @section('content')
-    <h1>Review queue</h1>
-
-    @if ($hasLearner)
-        <p><a class="btn btn-secondary" href="{{ route('proposals.index') }}">Your proposed skills</a></p>
-    @endif
+    <div class="page-header">
+        <div>
+            <h1>Review queue</h1>
+            <p class="muted">Decide whether each proposed skill joins the catalog.</p>
+        </div>
+        @if ($hasLearner)
+            <a class="btn btn-secondary" href="{{ route('proposals.index') }}">Your proposed skills</a>
+        @endif
+    </div>
 
     @forelse ($proposals as $proposal)
-        <section class="step stack proposal">
-            <h3>{{ $proposal->proposed_name }}</h3>
-            <p class="muted">Proposed by {{ $proposal->learner->display_name }} · {{ $proposal->intent->label() }}</p>
+        <x-card class="proposal">
+            <h2 class="card-title">{{ $proposal->proposed_name }}</h2>
+            <p class="muted">
+                Proposed by {{ $proposal->learner->display_name }}
+                <x-badge tone="info">{{ $proposal->intent->label() }}</x-badge>
+            </p>
 
             <form method="POST" action="{{ route('review.approve', $proposal) }}">
                 @csrf
@@ -62,7 +78,7 @@
                 </div>
                 <button type="submit" class="btn btn-secondary">Decline</button>
             </form>
-        </section>
+        </x-card>
     @empty
         <p>No proposals are waiting for review.</p>
     @endforelse

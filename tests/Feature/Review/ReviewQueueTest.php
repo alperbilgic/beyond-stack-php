@@ -54,6 +54,20 @@ class ReviewQueueTest extends TestCase
             ->assertDontSee('Zigbee');
     }
 
+    public function test_review_actions_are_labelled_buttons(): void
+    {
+        $this->propose('Htmx');
+
+        $document = new \DOMDocument;
+        @$document->loadHTML('<?xml encoding="utf-8">'.$this->get(route('review.index'))->assertOk()->getContent());
+        $xpath = new \DOMXPath($document);
+        $card = '//section[contains(concat(" ", @class, " "), " card ") and contains(concat(" ", @class, " "), " proposal ")]';
+
+        foreach (['Approve as a new skill', 'Match', 'Decline'] as $text) {
+            $this->assertSame(1.0, $xpath->evaluate("count({$card}//form//button[@type='submit' and normalize-space()='{$text}'])"), $text);
+        }
+    }
+
     public function test_review_actions_change_the_proposal(): void
     {
         $approved = $this->propose('Htmx');
