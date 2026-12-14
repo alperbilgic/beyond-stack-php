@@ -1,0 +1,505 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\Review;
+
+use App\Enums\GapStatus;
+use App\Enums\ProposalStatus;
+use App\Enums\RequirementSource;
+use App\Enums\SkillIntent;
+use App\Enums\SkillLevel;
+use App\Enums\StepStatus;
+use App\Models\Goal;
+use App\Models\GoalRequirement;
+use App\Models\Learner;
+use App\Models\LearnerSkill;
+use App\Models\LearningStep;
+use App\Models\Skill;
+use App\Models\SkillProposal;
+use App\Services\Capabilities\CapabilityLibrary;
+use App\Services\Catalog\SkillMatcher;
+use DomainException;
+use InvalidArgumentException;
+
+/**
+ * Manages unlisted skill proposals and review queue transitions (decision D3):
+ * propose, approve, match, decline, rename and remove. Relinking keeps
+ * capability and step outcome keys intact so completed work retains credit.
+ */
+final class ProposalService
+{
+    public function __construct(
+        private readonly SkillMatcher $matcher,
+        private readonly CapabilityLibrary $library,
+    ) {}
+
+    public function propose(Learner $l, string $name, SkillIntent $i, ?Goal $g = null): SkillProposal|Skill
+    {
+        $cleanName = trim($name);
+        if ($cleanName === '') {
+            throw new InvalidArgumentException('Skill name cannot be empty.');
+        }
+
+        if ($g !== null && $g->learner_id !== $l->id) {
+            throw new InvalidArgumentException('The goal does not belong to this learner.');
+        }
+
+        $catalogSkill = $this->matcher->findByName($cleanName);
+        if ($catalogSkill !== null) {
+            return $catalogSkill;
+        }
+
+        /** @var SkillProposal $proposal */
+        $proposal = $l->getConnection()->transaction(function () use ($l, $cleanName, $i, $g): SkillProposal {
+            $proposal = $this->findPendingProposal($l->id, $i, $cleanName);
+
+            if ($proposal === null) {
+                $proposal = $l->proposals()->create([
+                    'proposed_name' => $cleanName,
+                    'intent' => $i,
+                    'status' => ProposalStatus::Pending,
+                    'resolved_skill_id' => null,
+                    'reviewer_reason' => null,
+                ]);
+            }
+
+            if ($this->findCustomLearnerSkills($l->id, $i, $proposal->proposed_name) === []) {
+                $l->skills()->create([
+                    'skill_id' => null,
+                    'custom_name' => $proposal->proposed_name,
+                    'level' => SkillLevel::Unknown,
+                    'intent' => $i,
+                    'evidence_note' => null,
+                ]);
+            }
+
+            if ($i === SkillIntent::Target && $g !== null) {
+                $this->ensureProposalRequirement($g, $proposal);
+            }
+
+            return $proposal;
+        });
+
+        return $proposal->refresh();
+    }
+
+    public function approve(SkillProposal $p): Skill
+    {
+        /** @var Skill $skill */
+        $skill = $p->getConnection()->transaction(function () use ($p): Skill {
+            $proposal = SkillProposal::query()->findOrFail($p->id);
+            if (self::proposalStatus($proposal->status) !== ProposalStatus::Pending) {
+                throw new DomainException('Only pending proposals can be approved.');
+            }
+
+            $skill = $this->matcher->findByName($proposal->proposed_name);
+            if ($skill === null) {
+                $skill = Skill::query()->create([
+                    'id' => max((int) Skill::query()->max('id'), 0) + 1,
+                    'name' => trim($proposal->proposed_name),
+                    'parent_id' => null,
+                    'is_catalog' => true,
+                ]);
+            }
+
+            $proposal->fill([
+                'status' => ProposalStatus::Approved,
+                'resolved_skill_id' => $skill->id,
+                'reviewer_reason' => null,
+            ]);
+            $proposal->save();
+
+            $this->relink($proposal, $skill);
+
+            return $skill;
+        });
+
+        $p->refresh();
+
+        return $skill;
+    }
+
+    public function match(SkillProposal $p, Skill $s): void
+    {
+        if (! $s->is_catalog) {
+            throw new InvalidArgumentException('A proposal can only be matched to a catalog skill.');
+        }
+
+        $p->getConnection()->transaction(function () use ($p, $s): void {
+            $proposal = SkillProposal::query()->findOrFail($p->id);
+            if (self::proposalStatus($proposal->status) !== ProposalStatus::Pending) {
+                throw new DomainException('Only pending proposals can be matched.');
+            }
+
+            $proposal->fill([
+                'status' => ProposalStatus::Matched,
+                'resolved_skill_id' => $s->id,
+                'reviewer_reason' => null,
+            ]);
+            $proposal->save();
+
+            $this->relink($proposal, $s);
+        });
+
+        $p->refresh();
+    }
+
+    public function decline(SkillProposal $p, string $reason): void
+    {
+        $cleanReason = trim($reason);
+        if ($cleanReason === '') {
+            throw new InvalidArgumentException('A decline reason is required.');
+        }
+
+        $p->getConnection()->transaction(function () use ($p, $cleanReason): void {
+            $proposal = SkillProposal::query()->findOrFail($p->id);
+            if (self::proposalStatus($proposal->status) !== ProposalStatus::Pending) {
+                throw new DomainException('Only pending proposals can be declined.');
+            }
+
+            $proposal->fill([
+                'status' => ProposalStatus::Declined,
+                'resolved_skill_id' => null,
+                'reviewer_reason' => $cleanReason,
+            ]);
+            $proposal->save();
+        });
+
+        $p->refresh();
+    }
+
+    public function rename(SkillProposal $p, string $name): void
+    {
+        $cleanName = trim($name);
+        if ($cleanName === '') {
+            throw new InvalidArgumentException('Skill name cannot be empty.');
+        }
+
+        $p->getConnection()->transaction(function () use ($p, $cleanName): void {
+            $proposal = SkillProposal::query()->findOrFail($p->id);
+            $status = self::proposalStatus($proposal->status);
+            if (! in_array($status, [ProposalStatus::Pending, ProposalStatus::Declined], true)) {
+                throw new DomainException('Approved or matched proposals cannot be renamed.');
+            }
+
+            $oldName = $proposal->proposed_name;
+            $proposal->proposed_name = $cleanName;
+            $proposal->save();
+
+            $intent = self::skillIntent($proposal->intent);
+            if ($this->hasOtherOpenProposalWithName($proposal, $oldName)) {
+                if ($this->findCustomLearnerSkills($proposal->learner_id, $intent, $cleanName) === []) {
+                    LearnerSkill::query()->create([
+                        'learner_id' => $proposal->learner_id,
+                        'skill_id' => null,
+                        'custom_name' => $cleanName,
+                        'level' => SkillLevel::Unknown,
+                        'intent' => $intent,
+                        'evidence_note' => null,
+                    ]);
+                }
+            } else {
+                foreach ($this->findCustomLearnerSkills($proposal->learner_id, $intent, $oldName) as $learnerSkill) {
+                    $learnerSkill->custom_name = $cleanName;
+                    $learnerSkill->save();
+                }
+            }
+
+            $requirements = GoalRequirement::query()
+                ->where('skill_proposal_id', $proposal->id)
+                ->orderBy('id')
+                ->get();
+
+            foreach ($requirements as $requirement) {
+                $requirement->custom_skill_name = $cleanName;
+                $requirement->save();
+
+                LearningStep::query()
+                    ->where('goal_requirement_id', $requirement->id)
+                    ->update(['skill_label' => $cleanName]);
+            }
+        });
+
+        $p->refresh();
+    }
+
+    public function remove(SkillProposal $p): void
+    {
+        $p->getConnection()->transaction(function () use ($p): void {
+            $proposal = SkillProposal::query()->findOrFail($p->id);
+            $status = self::proposalStatus($proposal->status);
+            if (! in_array($status, [ProposalStatus::Pending, ProposalStatus::Declined], true)) {
+                throw new DomainException('Approved or matched proposals cannot be removed.');
+            }
+
+            $intent = self::skillIntent($proposal->intent);
+            if (! $this->hasOtherOpenProposalWithName($proposal, $proposal->proposed_name)) {
+                foreach ($this->findCustomLearnerSkills($proposal->learner_id, $intent, $proposal->proposed_name) as $learnerSkill) {
+                    $learnerSkill->delete();
+                }
+            }
+
+            $requirementIds = GoalRequirement::query()
+                ->where('skill_proposal_id', $proposal->id)
+                ->pluck('id')
+                ->all();
+
+            if ($requirementIds !== []) {
+                LearningStep::query()
+                    ->whereIn('goal_requirement_id', $requirementIds)
+                    ->update(['goal_requirement_id' => null]);
+
+                GoalRequirement::query()
+                    ->whereIn('id', $requirementIds)
+                    ->delete();
+            }
+
+            $proposal->delete();
+        });
+    }
+
+    private function ensureProposalRequirement(Goal $goal, SkillProposal $proposal): void
+    {
+        $capability = $this->library->customFor($proposal->proposed_name, $goal->agreed_outcome ?? '');
+
+        $existing = $goal->requirements()
+            ->where(static function ($query) use ($proposal, $capability): void {
+                $query->where('skill_proposal_id', $proposal->id)
+                    ->orWhere('capability_key', $capability->key);
+            })
+            ->orderBy('id')
+            ->first();
+
+        if ($existing !== null) {
+            if ($existing->skill_id === null && $existing->skill_proposal_id !== $proposal->id) {
+                $existing->skill_proposal_id = $proposal->id;
+                $existing->custom_skill_name = $proposal->proposed_name;
+                $existing->save();
+            }
+
+            return;
+        }
+
+        $goal->requirements()->create([
+            'skill_id' => null,
+            'skill_proposal_id' => $proposal->id,
+            'custom_skill_name' => $proposal->proposed_name,
+            'capability_key' => $capability->key,
+            'source' => RequirementSource::Target,
+            'required_level' => $capability->requiredLevel,
+            'reason' => $capability->reason,
+            'gap_status' => GapStatus::NeedsPractice,
+            'skip_reason' => null,
+            'clarification_question' => null,
+            'clarification_answer' => null,
+            'is_essential' => $capability->essential,
+        ]);
+    }
+
+    private function relink(SkillProposal $proposal, Skill $skill): void
+    {
+        $this->relinkLearnerSkill($proposal, $skill);
+        $this->relinkRequirements($proposal, $skill);
+    }
+
+    private function relinkLearnerSkill(SkillProposal $proposal, Skill $skill): void
+    {
+        $intent = self::skillIntent($proposal->intent);
+        $existingCatalog = LearnerSkill::query()
+            ->where('learner_id', $proposal->learner_id)
+            ->where('skill_id', $skill->id)
+            ->where('intent', $intent->value)
+            ->orderBy('id')
+            ->first();
+
+        $customRows = $this->findCustomLearnerSkills($proposal->learner_id, $intent, $proposal->proposed_name);
+
+        if ($existingCatalog !== null) {
+            if ($intent === SkillIntent::Known) {
+                $bestLevel = self::skillLevel($existingCatalog->level);
+                $evidence = $existingCatalog->evidence_note;
+
+                foreach ($customRows as $customRow) {
+                    $candidateLevel = self::skillLevel($customRow->level);
+                    if ($candidateLevel->rank() > $bestLevel->rank()) {
+                        $bestLevel = $candidateLevel;
+                    }
+
+                    if (trim((string) $evidence) === '' && trim((string) $customRow->evidence_note) !== '') {
+                        $evidence = $customRow->evidence_note;
+                    }
+                }
+
+                $existingCatalog->fill([
+                    'level' => $bestLevel,
+                    'evidence_note' => $evidence,
+                ]);
+                $existingCatalog->save();
+            }
+
+            foreach ($customRows as $customRow) {
+                $customRow->delete();
+            }
+
+            return;
+        }
+
+        if ($customRows !== []) {
+            $primary = array_shift($customRows);
+            $attributes = [
+                'skill_id' => $skill->id,
+                'custom_name' => null,
+            ];
+            if ($intent === SkillIntent::Target) {
+                $attributes['level'] = SkillLevel::Unknown;
+            }
+            $primary->fill($attributes);
+            $primary->save();
+
+            foreach ($customRows as $duplicate) {
+                $duplicate->delete();
+            }
+
+            return;
+        }
+
+        LearnerSkill::query()->create([
+            'learner_id' => $proposal->learner_id,
+            'skill_id' => $skill->id,
+            'custom_name' => null,
+            'level' => SkillLevel::Unknown,
+            'intent' => $intent,
+            'evidence_note' => null,
+        ]);
+    }
+
+    private function relinkRequirements(SkillProposal $proposal, Skill $skill): void
+    {
+        $requirements = GoalRequirement::query()
+            ->where('skill_proposal_id', $proposal->id)
+            ->orderBy('id')
+            ->get();
+
+        foreach ($requirements as $requirement) {
+            $existing = GoalRequirement::query()
+                ->where('goal_id', $requirement->goal_id)
+                ->where('skill_id', $skill->id)
+                ->whereKeyNot($requirement->id)
+                ->whereIn('source', [RequirementSource::Target->value, RequirementSource::Added->value])
+                ->orderBy('id')
+                ->first();
+
+            if ($existing !== null) {
+                $proposalHasCompleted = $this->hasCompletedSteps($requirement);
+                $existingHasCompleted = $this->hasCompletedSteps($existing);
+
+                if ($proposalHasCompleted && ! $existingHasCompleted) {
+                    $requirement->skill_id = $skill->id;
+                    $requirement->custom_skill_name = null;
+                    $requirement->save();
+
+                    LearningStep::query()
+                        ->where('goal_requirement_id', $existing->id)
+                        ->update([
+                            'goal_requirement_id' => $requirement->id,
+                            'skill_label' => $skill->name,
+                        ]);
+
+                    LearningStep::query()
+                        ->where('goal_requirement_id', $requirement->id)
+                        ->update(['skill_label' => $skill->name]);
+
+                    $existing->delete();
+                } else {
+                    LearningStep::query()
+                        ->where('goal_requirement_id', $requirement->id)
+                        ->update([
+                            'goal_requirement_id' => $existing->id,
+                            'skill_label' => $skill->name,
+                        ]);
+
+                    $requirement->delete();
+                }
+
+                continue;
+            }
+
+            $requirement->skill_id = $skill->id;
+            $requirement->custom_skill_name = null;
+            $requirement->save();
+
+            LearningStep::query()
+                ->where('goal_requirement_id', $requirement->id)
+                ->update(['skill_label' => $skill->name]);
+        }
+    }
+
+    private function findPendingProposal(int $learnerId, SkillIntent $intent, string $name): ?SkillProposal
+    {
+        $normalized = mb_strtolower(trim($name));
+
+        return SkillProposal::query()
+            ->where('learner_id', $learnerId)
+            ->where('intent', $intent->value)
+            ->where('status', ProposalStatus::Pending->value)
+            ->orderBy('id')
+            ->get()
+            ->first(static fn (SkillProposal $proposal): bool => mb_strtolower(trim($proposal->proposed_name)) === $normalized);
+    }
+
+    /**
+     * @return list<LearnerSkill>
+     */
+    private function findCustomLearnerSkills(int $learnerId, SkillIntent $intent, string $name): array
+    {
+        $normalized = mb_strtolower(trim($name));
+
+        return LearnerSkill::query()
+            ->where('learner_id', $learnerId)
+            ->whereNull('skill_id')
+            ->where('intent', $intent->value)
+            ->orderBy('id')
+            ->get()
+            ->filter(static fn (LearnerSkill $skill): bool => mb_strtolower(trim((string) $skill->custom_name)) === $normalized)
+            ->values()
+            ->all();
+    }
+
+    private function hasCompletedSteps(GoalRequirement $requirement): bool
+    {
+        return LearningStep::query()
+            ->where('goal_requirement_id', $requirement->id)
+            ->where('status', StepStatus::Completed->value)
+            ->exists();
+    }
+
+    private function hasOtherOpenProposalWithName(SkillProposal $proposal, string $name): bool
+    {
+        $normalized = mb_strtolower(trim($name));
+        $intent = self::skillIntent($proposal->intent);
+
+        return SkillProposal::query()
+            ->where('learner_id', $proposal->learner_id)
+            ->where('intent', $intent->value)
+            ->whereKeyNot($proposal->id)
+            ->whereIn('status', [ProposalStatus::Pending->value, ProposalStatus::Declined->value])
+            ->get()
+            ->contains(static fn (SkillProposal $other): bool => mb_strtolower(trim($other->proposed_name)) === $normalized);
+    }
+
+    private static function proposalStatus(mixed $value): ProposalStatus
+    {
+        return $value instanceof ProposalStatus ? $value : ProposalStatus::from((string) $value);
+    }
+
+    private static function skillIntent(mixed $value): SkillIntent
+    {
+        return $value instanceof SkillIntent ? $value : SkillIntent::from((string) $value);
+    }
+
+    private static function skillLevel(mixed $value): SkillLevel
+    {
+        return $value instanceof SkillLevel ? $value : SkillLevel::from((string) $value);
+    }
+}
