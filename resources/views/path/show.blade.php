@@ -215,14 +215,23 @@
                     </span>
                 </div>
 
-                {{-- The bar counts required steps, or all of them when every step is optional, as the dashboard does. --}}
+                {{--
+                    The counts behind ProgressService::progressPercent, as on the dashboard: required
+                    steps, where a skipped one is resolved too. With only optional steps, all of them
+                    count, by completion until the path is finished.
+                --}}
                 @php
                     $requiredSteps = $steps->reject(fn (\App\Models\LearningStep $step): bool => (bool) $step->is_optional);
-                    $countedSteps = $requiredSteps->isNotEmpty() ? $requiredSteps : $steps;
+                    $barTotal = $requiredSteps->isNotEmpty() ? $requiredSteps->count() : $steps->count();
+                    $barDone = match (true) {
+                        $summary->isComplete => $barTotal,
+                        $requiredSteps->isNotEmpty() => $requiredSteps->where('status', '!==', \App\Enums\StepStatus::Pending)->count(),
+                        default => count($summary->completedStepIds),
+                    };
                 @endphp
                 <x-progress-bar
-                    :completed="$countedSteps->whereIn('id', $summary->completedStepIds)->count()"
-                    :total="$countedSteps->count()"
+                    :completed="$barDone"
+                    :total="$barTotal"
                     :remaining-minutes="$summary->remainingMinutes"
                 />
             </x-card>

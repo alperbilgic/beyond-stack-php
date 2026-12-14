@@ -561,6 +561,37 @@ class PathPageTest extends TestCase
         $this->assertSame(['1', '2', '1 of 2 done'], $this->progressBar($this->pathXPath($learner, $goal)));
     }
 
+    public function test_progress_bar_counts_a_skipped_required_step_as_resolved(): void
+    {
+        [$learner, $goal, $path] = $this->pathWithStep([]);
+        foreach ([StepStatus::Skipped, StepStatus::Completed] as $index => $status) {
+            LearningStep::factory()->for($path, 'path')->create([
+                'status' => $status,
+                'completed_at' => $status === StepStatus::Completed ? now() : null,
+                'sort_order' => $index + 2,
+                'is_optional' => false,
+            ]);
+        }
+
+        $xpath = $this->pathXPath($learner, $goal);
+
+        $this->assertSame(['2', '3', '2 of 3 done'], $this->progressBar($xpath));
+        $this->assertStringContainsString('1 of 3 steps completed', (string) $xpath->evaluate('string(//*[contains(@class, "path-meta")])'));
+    }
+
+    public function test_progress_bar_is_full_for_a_finished_path_of_optional_steps(): void
+    {
+        [$learner, $goal, $path] = $this->pathWithStep(['is_optional' => true, 'status' => StepStatus::Skipped]);
+        LearningStep::factory()->for($path, 'path')->create([
+            'status' => StepStatus::Completed,
+            'completed_at' => now(),
+            'sort_order' => 2,
+            'is_optional' => true,
+        ]);
+
+        $this->assertSame(['2', '2', '2 of 2 done'], $this->progressBar($this->pathXPath($learner, $goal)));
+    }
+
     /**
      * @return array{string, string, string} value, maximum and visible label of the progress bar
      */
