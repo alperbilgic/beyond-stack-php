@@ -571,17 +571,66 @@ class ProposalServiceTest extends TestCase
         $this->assertSame('Foo', $recalculated->byKey('custom:foo-2')?->skillLabel);
     }
 
+    public function test_reproposing_declined_name_reopens_proposal_without_duplicates(): void
+    {
+        $learner = Learner::factory()->create();
+        $goal = Goal::factory()->create([
+            'learner_id' => $learner->id,
+            'raw_input' => 'Build interactive widgets with Foo',
+            'agreed_outcome' => 'Build interactive widgets with Foo',
+            'goal_type' => GoalType::Project,
+            'status' => GoalStatus::Draft,
+        ]);
+
+        $first = $this->service()->propose($learner, 'Foo', SkillIntent::Target, $goal);
+        $this->assertInstanceOf(SkillProposal::class, $first);
+        $this->service()->decline($first, 'Not ready yet');
+
+        $reopened = $this->service()->propose($learner, 'Foo', SkillIntent::Target, $goal);
+        $this->assertInstanceOf(SkillProposal::class, $reopened);
+        $this->assertSame($first->id, $reopened->id);
+        $this->assertSame(ProposalStatus::Pending, $reopened->status);
+        $this->assertNull($reopened->reviewer_reason);
+
+        $this->assertSame(1, SkillProposal::query()->where('learner_id', $learner->id)->count());
+        $this->assertSame(1, GoalRequirement::query()->where('goal_id', $goal->id)->count());
+
+        $gap = app(GapService::class)->recalculate($goal);
+        $this->assertCount(1, $gap->items);
+        $this->assertSame('custom:foo', $gap->items[0]->capabilityKey);
+
+        $skill = $this->service()->approve($reopened);
+
+        $targetSkills = LearnerSkill::query()
+            ->where('learner_id', $learner->id)
+            ->where('intent', SkillIntent::Target->value)
+            ->get();
+        $this->assertCount(1, $targetSkills);
+        $this->assertSame($skill->id, $targetSkills->first()->skill_id);
+        $this->assertNull($targetSkills->first()->custom_name);
+        $this->assertSame(SkillLevel::Unknown, $targetSkills->first()->level);
+
+        $requirements = GoalRequirement::query()->where('goal_id', $goal->id)->get();
+        $this->assertCount(1, $requirements);
+        $this->assertSame($skill->id, $requirements->first()->skill_id);
+    }
+
     public function test_approve_with_shared_declined_proposal_keeps_declined_custom_skill(): void
     {
         $learner = Learner::factory()->create();
 
-        $declined = $this->service()->propose($learner, 'Foo', SkillIntent::Target);
-        $this->assertInstanceOf(SkillProposal::class, $declined);
-        $this->service()->decline($declined, 'Not ready yet');
-
         $pending = $this->service()->propose($learner, 'Foo', SkillIntent::Target);
         $this->assertInstanceOf(SkillProposal::class, $pending);
-        $this->assertNotSame($declined->id, $pending->id);
+
+        // Defensive check: if another declined proposal sharing the name already exists in DB,
+        // approving the pending one leaves the custom row intact for the declined proposal.
+        $declined = SkillProposal::factory()->create([
+            'learner_id' => $learner->id,
+            'proposed_name' => 'Foo',
+            'intent' => SkillIntent::Target,
+            'status' => ProposalStatus::Declined,
+            'reviewer_reason' => 'Not ready yet',
+        ]);
 
         $skill = $this->service()->approve($pending);
 
@@ -593,7 +642,6 @@ class ProposalServiceTest extends TestCase
             'level' => SkillLevel::Unknown->value,
         ]);
 
-        // The declined proposal's private custom item remains in place for rename/remove.
         $this->assertDatabaseHas('learner_skills', [
             'learner_id' => $learner->id,
             'skill_id' => null,

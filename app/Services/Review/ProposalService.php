@@ -52,7 +52,7 @@ final class ProposalService
 
         /** @var SkillProposal $proposal */
         $proposal = $l->getConnection()->transaction(function () use ($l, $cleanName, $i, $g): SkillProposal {
-            $proposal = $this->findPendingProposal($l->id, $i, $cleanName);
+            $proposal = $this->findOpenProposal($l->id, $i, $cleanName);
 
             if ($proposal === null) {
                 $proposal = $l->proposals()->create([
@@ -62,6 +62,13 @@ final class ProposalService
                     'resolved_skill_id' => null,
                     'reviewer_reason' => null,
                 ]);
+            } elseif (self::proposalStatus($proposal->status) === ProposalStatus::Declined) {
+                $proposal->fill([
+                    'status' => ProposalStatus::Pending,
+                    'resolved_skill_id' => null,
+                    'reviewer_reason' => null,
+                ]);
+                $proposal->save();
             }
 
             if ($this->findCustomLearnerSkills($l->id, $i, $proposal->proposed_name) === []) {
@@ -502,17 +509,20 @@ final class ProposalService
         }
     }
 
-    private function findPendingProposal(int $learnerId, SkillIntent $intent, string $name): ?SkillProposal
+    private function findOpenProposal(int $learnerId, SkillIntent $intent, string $name): ?SkillProposal
     {
         $normalized = mb_strtolower(trim($name));
 
-        return SkillProposal::query()
+        $matches = SkillProposal::query()
             ->where('learner_id', $learnerId)
             ->where('intent', $intent->value)
-            ->where('status', ProposalStatus::Pending->value)
+            ->whereIn('status', [ProposalStatus::Pending->value, ProposalStatus::Declined->value])
             ->orderBy('id')
             ->get()
-            ->first(static fn (SkillProposal $proposal): bool => mb_strtolower(trim($proposal->proposed_name)) === $normalized);
+            ->filter(static fn (SkillProposal $proposal): bool => mb_strtolower(trim($proposal->proposed_name)) === $normalized);
+
+        return $matches->first(static fn (SkillProposal $proposal): bool => self::proposalStatus($proposal->status) === ProposalStatus::Pending)
+            ?? $matches->first();
     }
 
     /**
