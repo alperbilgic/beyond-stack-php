@@ -24,7 +24,7 @@ Key architectural and product decisions made while building this solution, linke
 - **Why:** PHP genuinely stretches outside my daily stack (Python/DRF + React). Laravel provides idiomatic migrations, Form Requests, HTTP retries, and feature testing out of the box, while SQLite + Blade keep local setup frictionless for reviewers. Trade-off: heavier framework footprint than micro-frameworks.
 - **Agent's role:** Asked the agent to audit starter-kit rules, install PHP/Composer, scaffold Laravel 13, write `docs/engineering-spec.md`, `AGENTS.md`, and submission hygiene scripts. Steered the setup to pre-assign Decision IDs (`D1`–`D7`) and forbid squash/rebase so parallel implementation tasks preserve worklog traceability.
 - **Commits:** see `git log --grep='Decision: D1'`
-- **Looking back:** The gates paid off, but reviews caught commits made before a green `composer check`, and parallel worktrees broke each other through a linked `vendor` and a shared PHPStan cache.
+- **Looking back:** The gates paid off, but reviews caught commits made before a green `composer check`, and parallel worktrees broke each other through a linked `vendor` and a shared PHPStan cache. V2 taught that the gates cannot see layout or contrast: review found contrast and colour-only faults in the new design system, and long unbroken names still widen some pages at 360 px.
 
 ### D2. Switchable learner profiles without login; raw CV text is never kept
 
@@ -38,7 +38,7 @@ Key architectural and product decisions made while building this solution, linke
 - **Why:** No login means no passwords or real emails to protect, and the seeded learners make the experience comparison usable on first boot. Trade-off: anyone using the app can open any profile, so it suits a local demo only.
 - **Agent's role:** A planning agent turned engineering spec §3.1 into the schema and shared contracts that the profile tasks build against.
 - **Commits:** see `git log --grep='Decision: D2'`
-- **Looking back:** "Discard the raw CV" was harder than it read: reviews found it could survive in flashed input, the saved summary or LLM-written fields. The excerpt guard still misses reworded copies.
+- **Looking back:** "Discard the raw CV" was harder than it read: reviews found it could survive in flashed input, the saved summary or LLM-written fields. The excerpt guard still misses reworded copies. In V2, pre-checking saved skills was safe because a goal submit only adds rows; the catalog marker was needed so a cleared box stays cleared after an error.
 
 ### D3. Import the skill catalog with its ids; review unlisted skills
 
@@ -68,7 +68,7 @@ Key architectural and product decisions made while building this solution, linke
 - **Why:** Walkthroughs 1–6 must pass with the LLM off, and typed code is testable and checked by PHPStan. Trade-off: the library covers only the outcomes someone curated.
 - **Agent's role:** A planning agent turned engineering spec §3.3 into these rules and shared contracts before any domain code was written.
 - **Commits:** see `git log --grep='Decision: D4'`
-- **Looking back:** Walkthroughs pass with the LLM off, but reviews caught recalculation dropping a chosen target, and keyword matching stays coarse (any "API" outcome matches the Laravel endpoint).
+- **Looking back:** Walkthroughs pass with the LLM off, but reviews caught recalculation dropping a chosen target, and keyword matching stays coarse (any "API" outcome matches the Laravel endpoint). Regrouping the gap page in V2 changed no classification, yet review caught its summary counts disappearing when everything was out of scope.
 
 ### D5. Optional LLM behind one interface, with deterministic fallbacks
 
@@ -82,7 +82,7 @@ Key architectural and product decisions made while building this solution, linke
 - **Why:** Provider choice stays a configuration change, and a bad response is never partly saved. Trade-off: the fallbacks are plainer than LLM output and are extra code to maintain.
 - **Agent's role:** A planning agent fixed the interface, failure reasons and on-screen behavior in the shared contracts so parallel workers build against the same names.
 - **Commits:** see `git log --grep='Decision: D5'`
-- **Looking back:** The fallback was the easy part. A slow provider was not: the call had to move out of the database transaction and needed a longer PHP time limit.
+- **Looking back:** The fallback was the easy part. A slow provider was not: the call had to move out of the database transaction and needed a longer PHP time limit. V2's instruction rule showed that "3–5 unnumbered strings" needs an exact definition: reviews found unspaced list markers and invisible characters passing as text.
 
 ### D6. Keep completed credit by outcome when a path changes
 
@@ -97,7 +97,7 @@ Key architectural and product decisions made while building this solution, linke
 - **Why:** The learner sees what will change before it does, and a reworded exercise does not erase finished work. Trade-off: every path generator must produce the same key for the same outcome.
 - **Agent's role:** A planning agent turned engineering spec §3.5 into the path and step tables and the revision contract.
 - **Commits:** see `git log --grep='Decision: D6'`
-- **Looking back:** Stable outcome keys held. Preview and apply did not at first: reviews found previews that wrote data and an apply that could save an unseen revision.
+- **Looking back:** Stable outcome keys held. Preview and apply did not at first: reviews found previews that wrote data and an apply that could save an unseen revision. Adding instructions in V2 meant carrying them through comparison, fingerprint and apply, while a completed step keeps the ones it was done with. The checklist script still has no automated test.
 
 ### D7. Fit the next exercise to a daily budget and resume after missed days
 
