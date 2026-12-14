@@ -11,18 +11,25 @@ use App\Enums\GoalType;
 use App\Enums\InterpretationMode;
 use App\Enums\RequirementSource;
 use App\Enums\SkillIntent;
+use App\Enums\SkillLevel;
 use App\Models\Goal;
 use App\Models\GoalRequirement;
 use App\Models\Learner;
+use App\Models\LearnerSkill;
 use App\Models\LearningPath;
 use App\Models\Skill;
 use App\Services\Llm\LlmOutageSwitch;
 use App\Support\CurrentLearner;
 use Database\Seeders\SkillCatalogSeeder;
+use DOMDocument;
+use DOMElement;
+use DOMXPath;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Routing\RouteCollection;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Testing\TestResponse;
+use Symfony\Component\HttpFoundation\Response;
 use Tests\Support\FakeLlmClient;
 use Tests\TestCase;
 
@@ -68,6 +75,184 @@ class GoalFlowTest extends TestCase
 
         $response->assertSee('I know this');
         $response->assertSee('I want to learn this');
+    }
+
+    public function test_profile_known_and_target_skills_are_prechecked(): void
+    {
+        $php = $this->skill('PHP');
+        $laravel = $this->skill('Laravel');
+        $this->post(route('profile.skills.store'), [
+            'skill_id' => $php->id,
+            'intent' => SkillIntent::Known->value,
+            'level' => SkillLevel::WorkIndependently->value,
+        ])->assertSessionHasNoErrors();
+        $this->post(route('profile.skills.store'), [
+            'skill_id' => $laravel->id,
+            'intent' => SkillIntent::Target->value,
+            'level' => SkillLevel::Unknown->value,
+        ])->assertSessionHasNoErrors();
+
+        $response = $this->get(route('goals.create'))->assertOk();
+
+        $this->assertSame([$php->id], $this->checkedIds($response, 'known_skill_ids[]'));
+        $this->assertSame([$laravel->id], $this->checkedIds($response, 'target_skill_ids[]'));
+        $this->assertEqualsCanonicalizing([$php->id, $laravel->id], $this->badgedIds($response));
+        $response->assertSee('1 known selected · 1 to learn');
+    }
+
+    public function test_custom_profile_skills_are_ignored(): void
+    {
+        LearnerSkill::factory()->create([
+            'learner_id' => $this->learner->id,
+            'skill_id' => null,
+            'custom_name' => 'Quilting',
+        ]);
+
+        $response = $this->get(route('goals.create'))->assertOk();
+
+        $this->assertSame([], $this->checkedIds($response, 'known_skill_ids[]'));
+        $this->assertSame([], $this->checkedIds($response, 'target_skill_ids[]'));
+        $this->assertSame([], $this->badgedIds($response));
+    }
+
+    public function test_cleared_target_group_stays_cleared_after_failed_catalog_submit(): void
+    {
+        $php = $this->skill('PHP');
+        $laravel = $this->skill('Laravel');
+        $this->profileSkill($laravel, SkillIntent::Target);
+
+        $response = $this->submitCatalog(['known_skill_ids' => [(string) $php->id]]);
+
+        $response->assertSee('Please fix the following');
+        $this->assertSame([], $this->checkedIds($response, 'target_skill_ids[]'));
+        $this->assertSame([$php->id], $this->checkedIds($response, 'known_skill_ids[]'));
+        $this->assertSame([$laravel->id], $this->badgedIds($response));
+    }
+
+    public function test_cleared_known_group_stays_cleared_after_failed_catalog_submit(): void
+    {
+        $this->profileSkill($this->skill('PHP'), SkillIntent::Known);
+
+        $response = $this->submitCatalog(['target_skill_ids' => ['999999']]);
+
+        $response->assertSee('Please fix the following');
+        $this->assertSame([], $this->checkedIds($response, 'known_skill_ids[]'));
+        $this->assertSame([], $this->checkedIds($response, 'target_skill_ids[]'));
+    }
+
+    public function test_malformed_ids_on_failed_catalog_submit_are_ignored(): void
+    {
+        $response = $this->submitCatalog([
+            'known_skill_ids' => ['abc', '999999', '5', '5', ['4'], '', '-1'],
+            'target_skill_ids' => '4',
+        ]);
+
+        $response->assertSee('Please fix the following');
+        $this->assertSame([5], $this->checkedIds($response, 'known_skill_ids[]'));
+        $this->assertSame([], $this->checkedIds($response, 'target_skill_ids[]'));
+        $response->assertSee('1 known selected · 0 to learn');
+    }
+
+    public function test_failed_description_submit_keeps_profile_defaults(): void
+    {
+        $php = $this->skill('PHP');
+        $laravel = $this->skill('Laravel');
+        $this->profileSkill($php, SkillIntent::Known);
+        $this->profileSkill($laravel, SkillIntent::Target);
+
+        $response = $this->from(route('goals.create'))
+            ->followingRedirects()
+            ->post(route('goals.store-description'), ['description' => ''])
+            ->assertOk()
+            ->assertSee('Please fix the following');
+
+        $this->assertSame([$php->id], $this->checkedIds($response, 'known_skill_ids[]'));
+        $this->assertSame([$laravel->id], $this->checkedIds($response, 'target_skill_ids[]'));
+    }
+
+    public function test_switching_learner_updates_defaults(): void
+    {
+        $php = $this->skill('PHP');
+        $laravel = $this->skill('Laravel');
+        $this->profileSkill($php, SkillIntent::Known);
+        $other = Learner::factory()->create();
+        LearnerSkill::factory()->create([
+            'learner_id' => $other->id,
+            'skill_id' => $laravel->id,
+            'intent' => SkillIntent::Known,
+        ]);
+
+        $response = $this->get(route('goals.create'))->assertOk();
+        $this->assertSame([$php->id], $this->checkedIds($response, 'known_skill_ids[]'));
+
+        $this->post(route('learners.switch', $other));
+
+        $response = $this->get(route('goals.create'))->assertOk();
+        $this->assertSame([$laravel->id], $this->checkedIds($response, 'known_skill_ids[]'));
+        $this->assertSame([$laravel->id], $this->badgedIds($response));
+    }
+
+    public function test_skill_can_be_marked_known_and_to_learn(): void
+    {
+        $php = $this->skill('PHP');
+        $this->profileSkill($php, SkillIntent::Known);
+        $this->profileSkill($php, SkillIntent::Target);
+
+        $response = $this->get(route('goals.create'))->assertOk();
+        $this->assertSame([$php->id], $this->checkedIds($response, 'known_skill_ids[]'));
+        $this->assertSame([$php->id], $this->checkedIds($response, 'target_skill_ids[]'));
+        $this->assertSame([$php->id], $this->badgedIds($response));
+
+        $this->post(route('goals.store-skills'), [
+            'goal_form' => 'catalog',
+            'known_skill_ids' => [$php->id],
+            'target_skill_ids' => [$php->id],
+        ])->assertSessionHasNoErrors();
+
+        $this->assertSame([$php->id], $this->targetSkillIds($this->learner->goals()->sole()));
+        $this->assertSame(2, $this->learner->skills()->count());
+    }
+
+    public function test_unchecking_never_changes_the_profile(): void
+    {
+        $php = $this->skill('PHP');
+        $laravel = $this->skill('Laravel');
+        $known = $this->profileSkill($php, SkillIntent::Known, SkillLevel::GuideOthers, 'Taught a PHP workshop');
+        $target = $this->profileSkill($laravel, SkillIntent::Target);
+
+        $this->post(route('goals.store-skills'), [
+            'goal_form' => 'catalog',
+            'target_skill_ids' => [$this->skill('SQL')->id],
+        ])->assertSessionHasNoErrors();
+
+        $this->assertSame(2, $this->learner->skills()->count());
+        $this->assertSame(SkillLevel::GuideOthers, $known->refresh()->level);
+        $this->assertSame('Taught a PHP workshop', $known->evidence_note);
+        $this->assertSame(SkillIntent::Target, $target->refresh()->intent);
+    }
+
+    public function test_picker_has_filters_and_profile_link(): void
+    {
+        $response = $this->get(route('goals.create'))
+            ->assertOk()
+            ->assertSee('Filter skills by name...')
+            ->assertSee('No skills match your filter.')
+            ->assertSee('Unchecking a skill only affects this goal.')
+            ->assertSee('href="'.route('profile.show').'"', false)
+            ->assertSee('0 known selected · 0 to learn');
+        $xpath = $this->xpath($response);
+
+        foreach (['All', 'From profile', 'To learn'] as $filter) {
+            $this->assertSame(
+                1,
+                $this->nodeCount($xpath, '//button[@type="button" and normalize-space()="'.$filter.'"]'),
+                $filter,
+            );
+        }
+
+        $marker = '//input[@type="hidden" and @name="goal_form" and @value="catalog"]';
+        $this->assertSame(1, $this->nodeCount($xpath, $marker));
+        $this->assertSame(1, $this->nodeCount($xpath, '//form[@action="'.route('goals.store-skills').'"]'.$marker));
     }
 
     public function test_goal_pages_need_a_selected_learner(): void
@@ -434,6 +619,95 @@ class GoalFlowTest extends TestCase
             ->assertDontSee('Saved outcome</textarea>', false);
 
         $this->assertSame('Saved notes', $goal->refresh()->scope_notes);
+    }
+
+    private function skill(string $name): Skill
+    {
+        return Skill::query()->where('name', $name)->firstOrFail();
+    }
+
+    private function profileSkill(
+        Skill $skill,
+        SkillIntent $intent,
+        SkillLevel $level = SkillLevel::Unknown,
+        ?string $evidence = null,
+    ): LearnerSkill {
+        return LearnerSkill::factory()->create([
+            'learner_id' => $this->learner->id,
+            'skill_id' => $skill->id,
+            'intent' => $intent,
+            'level' => $level,
+            'evidence_note' => $evidence,
+        ]);
+    }
+
+    /**
+     * Submits the catalog form with input that fails validation and returns the
+     * page the learner is sent back to.
+     *
+     * @param  array<string, mixed>  $input
+     * @return TestResponse<Response>
+     */
+    private function submitCatalog(array $input): TestResponse
+    {
+        return $this->from(route('goals.create'))
+            ->followingRedirects()
+            ->post(route('goals.store-skills'), ['goal_form' => 'catalog'] + $input)
+            ->assertOk();
+    }
+
+    /**
+     * @param  TestResponse<Response>  $response
+     */
+    private function xpath(TestResponse $response): DOMXPath
+    {
+        $document = new DOMDocument;
+        $document->loadHTML((string) $response->getContent(), LIBXML_NOERROR);
+
+        return new DOMXPath($document);
+    }
+
+    private function nodeCount(DOMXPath $xpath, string $query): int
+    {
+        $nodes = $xpath->query($query);
+        $this->assertNotFalse($nodes);
+
+        return $nodes->length;
+    }
+
+    /**
+     * @param  TestResponse<Response>  $response
+     * @return list<int>
+     */
+    private function checkedIds(TestResponse $response, string $field): array
+    {
+        $ids = [];
+
+        foreach ($this->xpath($response)->query('//input[@name="'.$field.'" and @checked]') ?: [] as $input) {
+            $this->assertInstanceOf(DOMElement::class, $input);
+            $ids[] = (int) $input->getAttribute('value');
+        }
+
+        return $ids;
+    }
+
+    /**
+     * Skill ids of the rows that carry the "From profile" badge.
+     *
+     * @param  TestResponse<Response>  $response
+     * @return list<int>
+     */
+    private function badgedIds(TestResponse $response): array
+    {
+        $ids = [];
+        $query = '//tr[.//span[normalize-space()="From profile"]]//input[@name="known_skill_ids[]"]';
+
+        foreach ($this->xpath($response)->query($query) ?: [] as $input) {
+            $this->assertInstanceOf(DOMElement::class, $input);
+            $ids[] = (int) $input->getAttribute('value');
+        }
+
+        return $ids;
     }
 
     private function interpretation(string $raw, string $outcome, bool $isConcrete): GoalInterpretationResult
