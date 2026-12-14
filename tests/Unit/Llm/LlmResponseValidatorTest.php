@@ -150,7 +150,7 @@ class LlmResponseValidatorTest extends TestCase
             'a bullet character' => [['• Do x', 'Do y', 'Do z']],
             'a bullet character without a space' => [['Do x', '•Do y', 'Do z']],
             'an en dash bullet' => [['Do x', 'Do y', '– Do z']],
-            'a non-breaking space only' => [["Do x", "\u{00A0}", 'Do z']],
+            'a non-breaking space only' => [['Do x', "\u{00A0}", 'Do z']],
             'a non-breaking space before a number' => [["\u{00A0}1. Do x", 'Do y', 'Do z']],
         ];
     }
