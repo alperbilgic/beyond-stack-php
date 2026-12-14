@@ -14,13 +14,12 @@ use App\Models\LearningPath;
 use App\Models\LearningStep;
 use App\Support\CurrentLearner;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Tests\TestCase;
 
 /**
- * The catalog and learner seeders arrive with BASE Task 4, so these tests
- * create the fictional learner with its factory instead of seeding it.
+ * Fixture rows come from factories made in each test, with no catalog
+ * seeding (D20). Slug collisions are covered by LearnerServiceTest.
  */
 class LearnerSwitchTest extends TestCase
 {
@@ -141,32 +140,6 @@ class LearnerSwitchTest extends TestCase
         $this->assertSame($learner->id, session(CurrentLearner::SESSION_KEY));
     }
 
-    public function test_create_learner_retries_when_slug_is_taken_concurrently(): void
-    {
-        $raced = false;
-        Learner::creating(function (Learner $learner) use (&$raced): void {
-            if ($raced) {
-                return;
-            }
-            $raced = true;
-            // Another request inserts the same free slug between our check and our insert.
-            DB::table('learners')->insert([
-                'slug' => $learner->slug,
-                'display_name' => 'Race Learner',
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
-        });
-
-        $this->post(route('learners.store'), ['display_name' => 'Race Learner'])
-            ->assertRedirect(route('home'));
-
-        $created = Learner::query()->latest('id')->firstOrFail();
-        $this->assertSame('race-learner-2', $created->slug);
-        $this->assertSame($created->id, session(CurrentLearner::SESSION_KEY));
-        $this->assertSame(2, Learner::query()->where('display_name', 'Race Learner')->count());
-    }
-
     public function test_switching_to_unknown_learner_gives_404(): void
     {
         $this->post('/learners/999/switch')->assertNotFound();
@@ -190,12 +163,15 @@ class LearnerSwitchTest extends TestCase
 
     public function test_create_learner_with_empty_name_fails_validation(): void
     {
+        $before = Learner::query()->count();
+
         $this->from(route('learners.index'))
             ->post(route('learners.store'), ['display_name' => '  '])
             ->assertRedirect(route('learners.index'))
             ->assertSessionHasErrors('display_name');
 
-        $this->assertSame(0, Learner::query()->count());
+        $this->assertSame($before, Learner::query()->count());
+        $this->assertNull(session('current_learner_id'));
     }
 
     public function test_feature_route_files_are_loaded(): void
