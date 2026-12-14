@@ -22,7 +22,8 @@ These rules bind every agent and contributor. Read `docs/product-spec.md`, `docs
 
 - Run `composer check` before every commit. It must be green.
 - End every commit message with `Decision: D<n>`, one line per decision. Only D1–D7 are allowed, matching `.worklog/README.md`.
-- Never squash, rebase or amend shared commits, and never force-push. Integrate with `git merge`.
+- Never squash, rebase or force-push. Integrate with `git merge`.
+- Never amend a shared commit.
 
 ## Never
 
