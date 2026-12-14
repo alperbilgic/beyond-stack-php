@@ -10,7 +10,7 @@ Key architectural and product decisions made while building this solution, linke
 | Interface (API, CLI, UI, other) | Web UI (server-rendered Blade) |
 | Coding agent(s) and model(s) | Fleet orchestrator with Claude Code (Opus, Sonnet), Codex (GPT) and Antigravity (Gemini 4) |
 | LLM used in the agent feature | OpenAI-compatible HTTP API with deterministic PHP fallback |
-| Extensions built, if any | Planned: unlisted skill review queue, daily 20-minute time budget |
+| Extensions built, if any | Unlisted skill review queue, daily 20-minute time budget |
 
 ## Decisions
 
@@ -23,8 +23,8 @@ Key architectural and product decisions made while building this solution, linke
 - **Choice:** PHP with Laravel 13, SQLite, server-rendered Blade templates (no Node build step required), `smalot/pdfparser`, Laravel Pint (`declare_strict_types`), Larastan level 6, and PHPUnit wired into `composer check`.
 - **Why:** PHP genuinely stretches outside my daily stack (Python/DRF + React). Laravel provides idiomatic migrations, Form Requests, HTTP retries, and feature testing out of the box, while SQLite + Blade keep local setup frictionless for reviewers. Trade-off: heavier framework footprint than micro-frameworks.
 - **Agent's role:** Asked the agent to audit starter-kit rules, install PHP/Composer, scaffold Laravel 13, write `docs/engineering-spec.md`, `AGENTS.md`, and submission hygiene scripts. Steered the setup to pre-assign Decision IDs (`D1`–`D7`) and forbid squash/rebase so parallel implementation tasks preserve worklog traceability.
-- **Commits:** *(recorded in `Decision: D1` commits)*
-- **Looking back:** Starting with `composer check` and `check-submission.sh` before domain coding keeps every later commit idiomatic and verifiable.
+- **Commits:** see `git log --grep='Decision: D1'`
+- **Looking back:** The gates paid off, but reviews caught commits made before a green `composer check`, and parallel worktrees broke each other through a linked `vendor` and a shared PHPStan cache.
 
 ### D2. Switchable learner profiles without login; raw CV text is never kept
 
@@ -37,8 +37,8 @@ Key architectural and product decisions made while building this solution, linke
 - **Choice:** Switchable profiles held in the session, with two seeded fictional learners (a Django API builder and an API consumer). A CV comes from a text PDF (`smalot/pdfparser`), pasted text or a built-in fictional sample. It becomes a temporary draft; only the structured fields the learner confirms are saved, and the uploaded file and raw text are discarded. An unreadable PDF or no match shows a way to retry or enter skills manually.
 - **Why:** No login means no passwords or real emails to protect, and the seeded learners make the experience comparison usable on first boot. Trade-off: anyone using the app can open any profile, so it suits a local demo only.
 - **Agent's role:** A planning agent turned engineering spec §3.1 into the schema and shared contracts that the profile tasks build against.
-- **Commits:** *(recorded in `Decision: D2` commits)*
-- **Looking back:** to fill at the end
+- **Commits:** see `git log --grep='Decision: D2'`
+- **Looking back:** "Discard the raw CV" was harder than it read: reviews found it could survive in flashed input, the saved summary or LLM-written fields. The excerpt guard still misses reworded copies.
 
 ### D3. Import the skill catalog with its ids; review unlisted skills
 
@@ -52,8 +52,8 @@ Key architectural and product decisions made while building this solution, linke
 - **Choice:** Import `skills.json` idempotently, keeping each `id`, `name` and `parent_id`; approved additions get higher ids. A graph service walks parents, children and siblings. An unlisted skill is usable at once as a private pending item, marked as having no catalog relationships. A plain `/review` page approves (new catalog skill), matches (existing skill) or declines (with a reason). Reviews add no proficiency claim and keep completed exercises.
 - **Why:** Original ids keep the data traceable to the starter file, and review stops duplicates and typos from entering the catalog. Trade-off: a second kind of skill that gap analysis has to handle.
 - **Agent's role:** A planning agent turned engineering spec §3.2 into the tables, relations and proposal states.
-- **Commits:** *(recorded in `Decision: D3` commits)*
-- **Looking back:** to fill at the end
+- **Commits:** see `git log --grep='Decision: D3'`
+- **Looking back:** Keeping `capability_key` across approve and match preserved credit; reviews caught rename and re-propose sequences that took over or duplicated a requirement.
 
 ### D4. Explainable gap analysis over a curated capability library
 
@@ -67,8 +67,8 @@ Key architectural and product decisions made while building this solution, linke
 - **Choice:** Four skill levels (`unknown`, `follow_example`, `work_independently`, `guide_others`). Each requirement is `carries_over`, `needs_practice` or `uncertain`, or `excluded` by a scope edit. Ask a clarifying question only when the answer changes an exercise, and allow skipping it. Support three edits: "I already know X", "X is out of scope", "Also learn Y". `CapabilityLibrary` maps outcome keywords to capabilities with prerequisites and exercise variants; unmatched outcomes and unlisted skills get generic or custom ones.
 - **Why:** Walkthroughs 1–6 must pass with the LLM off, and typed code is testable and checked by PHPStan. Trade-off: the library covers only the outcomes someone curated.
 - **Agent's role:** A planning agent turned engineering spec §3.3 into these rules and shared contracts before any domain code was written.
-- **Commits:** *(recorded in `Decision: D4` commits)*
-- **Looking back:** to fill at the end
+- **Commits:** see `git log --grep='Decision: D4'`
+- **Looking back:** Walkthroughs pass with the LLM off, but reviews caught recalculation dropping a chosen target, and keyword matching stays coarse (any "API" outcome matches the Laravel endpoint).
 
 ### D5. Optional LLM behind one interface, with deterministic fallbacks
 
@@ -81,8 +81,8 @@ Key architectural and product decisions made while building this solution, linke
 - **Choice:** `LlmClientInterface` with an OpenAI-compatible client configured in `.env`, a timeout, retries on transient errors and strict response validation. Disabled, forced outage, transport error and invalid response all count as unavailable. Each feature then says so on screen and takes its deterministic path: catalog matcher for CVs; goal interpretation keeps the raw goal text, lets the learner write the outcome and pick skills, and offers a labeled "Basic suggestion (LLM unavailable)" when one exists; and a `Basic path (LLM unavailable)` with **Retry personalization**.
 - **Why:** Provider choice stays a configuration change, and a bad response is never partly saved. Trade-off: the fallbacks are plainer than LLM output and are extra code to maintain.
 - **Agent's role:** A planning agent fixed the interface, failure reasons and on-screen behavior in the shared contracts so parallel workers build against the same names.
-- **Commits:** *(recorded in `Decision: D5` commits)*
-- **Looking back:** to fill at the end
+- **Commits:** see `git log --grep='Decision: D5'`
+- **Looking back:** The fallback was the easy part. A slow provider was not: the call had to move out of the database transaction and needed a longer PHP time limit.
 
 ### D6. Keep completed credit by outcome when a path changes
 
@@ -96,8 +96,8 @@ Key architectural and product decisions made while building this solution, linke
 - **Choice:** Each step stores a stable `outcome_key`, such as `laravel:list-endpoint`, with its exercise, rationale, estimate, completion criterion, status and order. A change first produces a preview listing added, removed, revised and retained completed steps. Applying it keeps credit for every completed step whose outcome still applies and adds new outcomes as pending steps. The progress view shows the next step and the time left.
 - **Why:** The learner sees what will change before it does, and a reworded exercise does not erase finished work. Trade-off: every path generator must produce the same key for the same outcome.
 - **Agent's role:** A planning agent turned engineering spec §3.5 into the path and step tables and the revision contract.
-- **Commits:** *(recorded in `Decision: D6` commits)*
-- **Looking back:** to fill at the end
+- **Commits:** see `git log --grep='Decision: D6'`
+- **Looking back:** Stable outcome keys held. Preview and apply did not at first: reviews found previews that wrote data and an apply that could save an unseen revision.
 
 ### D7. Fit the next exercise to a daily budget and resume after missed days
 
@@ -110,5 +110,5 @@ Key architectural and product decisions made while building this solution, linke
 - **Choice:** Default to full pace. With a daily budget, offer a focused increment when the next exercise exceeds the time available. After a missed day, keep completed work and highlight the next ready exercise.
 - **Why:** Learners can use the time they have today and continue without a missed-day penalty when they return.
 - **Agent's role:** Logged the extension specified in engineering spec §3.6 ahead of its implementation in the final step, as scheduled in D11.
-- **Commits:** *(recorded in `Decision: D7` commits)*
-- **Looking back:** to fill at the end
+- **Commits:** see `git log --grep='Decision: D7'`
+- **Looking back:** Focused tests check that the split leaves step minutes and status alone and copes with no step left. The catch: compute the focus before recording the visit, or "Welcome back" is lost.
