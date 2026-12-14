@@ -4,11 +4,16 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Path;
 
+use App\Data\CvExtractionResult;
 use App\Data\GapItem;
 use App\Data\GapReport;
+use App\Data\GoalContext;
+use App\Data\GoalInterpretationResult;
+use App\Data\LearnerContext;
 use App\Data\PersonalizedPathResult;
 use App\Data\PlannedStep;
 use App\Enums\GapStatus;
+use App\Enums\GoalStatus;
 use App\Enums\GoalType;
 use App\Enums\LlmFailureReason;
 use App\Enums\PathGenerationMode;
@@ -19,8 +24,11 @@ use App\Models\Goal;
 use App\Models\GoalRequirement;
 use App\Models\LearningPath;
 use App\Models\LearningStep;
+use App\Services\Llm\LlmClientInterface;
+use App\Services\Llm\LlmUnavailableException;
 use App\Services\Path\BasicPathGenerator;
 use App\Services\Path\PathGenerationService;
+use Database\Seeders\SkillCatalogSeeder;
 use Illuminate\Database\DeadlockException;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -378,6 +386,208 @@ class PathGenerationServiceTest extends TestCase
         $this->assertGreaterThan(0, $sum);
         $this->assertSame($sum, $path->total_estimated_minutes);
         $this->assertSame($sum, (int) LearningPath::findOrFail($path->id)->total_estimated_minutes);
+    }
+
+    /**
+     * The guarded build calls the generator with no transaction open on the
+     * connection, then persists the path and activates the draft goal.
+     */
+    public function test_build_runs_the_generator_with_no_transaction_open(): void
+    {
+        $this->onSharedDatabaseFile(function (PDO $other, string $connection): void {
+            $this->seed(SkillCatalogSeeder::class);
+            [$goal, $gap] = $this->goalWithGap();
+            $seen = [];
+            $llm = $this->scriptedLlm(function () use ($connection, $gap, &$seen): PersonalizedPathResult {
+                $seen[] = [DB::connection($connection)->transactionLevel(), DB::connection($connection)->getPdo()->inTransaction()];
+
+                return self::personalized($gap);
+            });
+
+            $path = $this->service()->build($goal, $gap, fn (Goal $g): GapReport => $gap);
+
+            $this->assertSame([[0, false]], $seen);
+            $this->assertSame(1, $llm->calls);
+            $this->assertNotNull($path);
+            $this->assertSame(PathGenerationMode::Personalized, $path->generation_mode);
+            $this->assertSame(['laravel:list-endpoint', 'laravel:create-endpoint'], $path->steps()->pluck('outcome_key')->all());
+            $this->assertSame(GoalStatus::Active, $goal->refresh()->status);
+            $this->assertNoOpenTransaction($connection);
+        });
+    }
+
+    /**
+     * Another request removes the create requirement while the generator
+     * runs. The candidate still has a step for it, so it is not persisted:
+     * the path is generated once more from the gap as it is now.
+     */
+    public function test_build_regenerates_when_the_gap_changed_during_generation(): void
+    {
+        $this->seed(SkillCatalogSeeder::class);
+        [$goal, $gap] = $this->goalWithGap();
+        $createId = (int) $gap->byKey('laravel:create-endpoint')?->requirementId;
+        $listOnly = new GapReport($goal->id, array_values(array_filter(
+            $gap->items,
+            fn (GapItem $item): bool => $item->capabilityKey !== 'laravel:create-endpoint',
+        )), false, []);
+        $llm = $this->scriptedLlm(function (int $call) use ($gap, $listOnly, $createId): PersonalizedPathResult {
+            if ($call === 1) {
+                GoalRequirement::query()->whereKey($createId)->delete();
+
+                return self::personalized($gap);
+            }
+
+            return new PersonalizedPathResult([self::step($listOnly, 'laravel:list-endpoint')], PathGenerationMode::Personalized, null);
+        });
+        $current = fn (Goal $g): GapReport => GoalRequirement::query()->whereKey($createId)->exists() ? $gap : $listOnly;
+
+        $path = $this->service()->build($goal, $gap, $current);
+
+        $this->assertSame(2, $llm->calls);
+        $this->assertNotNull($path);
+        $this->assertSame(['laravel:list-endpoint'], $path->steps()->pluck('outcome_key')->all());
+        $this->assertSame(0, LearningStep::query()->where('goal_requirement_id', $createId)->count());
+        $this->assertSame(1, LearningPath::query()->where('goal_id', $goal->id)->count());
+        $this->assertSame(GoalStatus::Active, $goal->refresh()->status);
+    }
+
+    public function test_build_persists_nothing_when_the_gap_keeps_changing(): void
+    {
+        $this->seed(SkillCatalogSeeder::class);
+        [$goal, $gap] = $this->goalWithGap();
+        $llm = $this->scriptedLlm(fn (): PersonalizedPathResult => self::personalized($gap));
+        $reads = 0;
+        $current = function (Goal $g) use ($gap, &$reads): GapReport {
+            $reads++;
+
+            return new GapReport($gap->goalId, $gap->items, false, ["Changed by another request ({$reads})"]);
+        };
+
+        $this->assertNull($this->service()->build($goal, $gap, $current));
+
+        $this->assertSame(2, $llm->calls);
+        // Two freshness checks and one re-read before the second generation;
+        // nothing is derived after the final candidate is rejected.
+        $this->assertSame(3, $reads);
+        $this->assertSame(0, LearningPath::query()->count());
+        $this->assertSame(GoalStatus::Draft, $goal->refresh()->status);
+    }
+
+    /**
+     * The first candidate is stale. Re-deriving the gap before the second
+     * generation writes, while another request holds the SQLite write lock:
+     * it backs off and retries once the other request commits, then the
+     * path is built from the new gap.
+     */
+    public function test_build_retries_the_gap_re_read_blocked_by_another_writer(): void
+    {
+        $this->onSharedDatabaseFile(function (PDO $other, string $connection): void {
+            $this->seed(SkillCatalogSeeder::class);
+            [$goal, $gap] = $this->goalWithGap();
+            $changed = new GapReport($gap->goalId, $gap->items, false, ['Changed by another request']);
+            $llm = $this->scriptedLlm(fn (): PersonalizedPathResult => self::personalized($gap));
+            $listId = (int) $gap->byKey('laravel:list-endpoint')?->requirementId;
+            $reads = 0;
+            $current = function (Goal $g) use ($other, $changed, $listId, &$reads): GapReport {
+                if (++$reads === 1) {
+                    // The freshness check: the other request now takes the write lock.
+                    $other->exec('BEGIN DEFERRED TRANSACTION');
+                    $other->exec("UPDATE learners SET display_name = 'Other request' WHERE id = (SELECT min(id) FROM learners)");
+
+                    return $changed;
+                }
+
+                // Re-deriving the gap persists requirements, like GapService::recalculate.
+                DB::table('goal_requirements')->where('id', $listId)->update(['reason' => 'Derived again.']);
+
+                return $changed;
+            };
+            $committed = $this->onFirstBackOff(fn () => $other->exec('COMMIT'));
+
+            $path = $this->service()->build($goal, $gap, $current);
+
+            $this->assertTrue($committed->value, 'The re-read never backed off from the lock.');
+            $this->assertNotNull($path);
+            $this->assertSame(2, $llm->calls);
+            $this->assertSame('Derived again.', GoalRequirement::query()->findOrFail($listId)->reason);
+            $this->assertSame(GoalStatus::Active, $goal->refresh()->status);
+            $this->assertNoOpenTransaction($connection);
+        });
+    }
+
+    public function test_build_neither_adds_a_path_nor_reopens_a_goal_completed_during_generation(): void
+    {
+        $this->seed(SkillCatalogSeeder::class);
+        [$goal, $gap] = $this->goalWithGap();
+        $this->scriptedLlm(function () use ($goal, $gap): PersonalizedPathResult {
+            Goal::query()->whereKey($goal->id)->update(['status' => GoalStatus::Completed]);
+
+            return self::personalized($gap);
+        });
+
+        $this->assertNull($this->service()->build($goal, $gap, fn (Goal $g): GapReport => $gap));
+
+        $this->assertSame(0, LearningPath::query()->count());
+        $this->assertSame(GoalStatus::Completed, $goal->refresh()->status);
+    }
+
+    public function test_build_returns_the_active_path_without_calling_the_generator(): void
+    {
+        $this->seed(SkillCatalogSeeder::class);
+        [$goal, $gap] = $this->goalWithGap();
+        FakeLlmClient::bind()->willPersonalize(self::personalized($gap));
+        $first = $this->service()->generate($goal, $gap);
+        $llm = $this->scriptedLlm(fn (): PersonalizedPathResult => self::personalized($gap));
+
+        $path = $this->service()->build($goal, $gap, fn (Goal $g): GapReport => $gap);
+
+        $this->assertSame($first->id, $path?->id);
+        $this->assertSame(0, $llm->calls);
+        $this->assertSame(1, LearningPath::query()->where('goal_id', $goal->id)->count());
+        // A draft that already has its active path is activated without a new generation.
+        $this->assertSame(GoalStatus::Active, $goal->refresh()->status);
+    }
+
+    /**
+     * Binds an LLM client whose personalizePath runs the given script with
+     * the call number; the other methods are unavailable.
+     *
+     * @param  callable(int): PersonalizedPathResult  $personalize
+     * @return object{calls: int}
+     */
+    private function scriptedLlm(callable $personalize): object
+    {
+        $client = new class($personalize) implements LlmClientInterface
+        {
+            public int $calls = 0;
+
+            /** @var callable(int): PersonalizedPathResult */
+            private $personalize;
+
+            /** @param callable(int): PersonalizedPathResult $personalize */
+            public function __construct(callable $personalize)
+            {
+                $this->personalize = $personalize;
+            }
+
+            public function extractProfileFromCv(string $cvText, array $catalogSkills): CvExtractionResult
+            {
+                throw new LlmUnavailableException(LlmFailureReason::Disabled);
+            }
+
+            public function interpretGoal(string $rawGoal, array $selectedSkills, array $catalogSkills): GoalInterpretationResult
+            {
+                throw new LlmUnavailableException(LlmFailureReason::Disabled);
+            }
+
+            public function personalizePath(LearnerContext $context, GoalContext $goal, GapReport $gap): PersonalizedPathResult
+            {
+                return ($this->personalize)(++$this->calls);
+            }
+        };
+        $this->app->instance(LlmClientInterface::class, $client);
+
+        return $client;
     }
 
     private function service(): PathGenerationService
