@@ -408,6 +408,34 @@ class GoalFlowTest extends TestCase
             ->assertSee('required></textarea>', false);
     }
 
+    public function test_cleared_fields_stay_empty_after_a_validation_error(): void
+    {
+        $goal = Goal::factory()->create([
+            'learner_id' => $this->learner->id,
+            'agreed_outcome' => 'Saved outcome',
+            'scope_notes' => 'Saved notes',
+        ]);
+
+        // Cleared notes, and an outcome that fails validation.
+        $this->from(route('goals.outcome', $goal))
+            ->followingRedirects()
+            ->put(route('goals.outcome.update', $goal), ['outcome' => str_repeat('a', 501), 'scope_notes' => ''])
+            ->assertOk()
+            ->assertSee('Please fix the following')
+            ->assertSee('maxlength="2000"></textarea>', false)
+            ->assertDontSee('Saved notes');
+
+        $this->from(route('goals.outcome', $goal))
+            ->followingRedirects()
+            ->put(route('goals.outcome.update', $goal), ['outcome' => '', 'scope_notes' => 'Edited notes'])
+            ->assertOk()
+            ->assertSee('required></textarea>', false)
+            ->assertSee('>Edited notes</textarea>', false)
+            ->assertDontSee('Saved outcome</textarea>', false);
+
+        $this->assertSame('Saved notes', $goal->refresh()->scope_notes);
+    }
+
     private function interpretation(string $raw, string $outcome, bool $isConcrete): GoalInterpretationResult
     {
         return new GoalInterpretationResult(

@@ -47,9 +47,12 @@
                 @method('PUT')
 
                 @php
-                    // A rejected array is flashed back as old input; only text can be shown.
+                    // A cleared field is flashed back as null and stays empty. A rejected
+                    // array cannot be shown, so it falls back to the saved value.
                     $outcomeInput = old('outcome', $goal->agreed_outcome);
+                    $outcomeText = $outcomeInput === null || is_string($outcomeInput) ? $outcomeInput : $goal->agreed_outcome;
                     $scopeInput = old('scope_notes', $goal->scope_notes);
+                    $scopeText = $scopeInput === null || is_string($scopeInput) ? $scopeInput : $goal->scope_notes;
                 @endphp
 
                 @if ($isBasicSuggestion)
@@ -59,12 +62,12 @@
                 <div class="form-field">
                     <label for="outcome">Outcome</label>
                     <span class="muted">One result you can demonstrate, in up to 500 characters.</span>
-                    <textarea id="outcome" name="outcome" rows="3" maxlength="500" required>{{ is_string($outcomeInput) ? $outcomeInput : $goal->agreed_outcome }}</textarea>
+                    <textarea id="outcome" name="outcome" rows="3" maxlength="500" required>{{ $outcomeText }}</textarea>
                 </div>
 
                 <div class="form-field">
                     <label for="scope_notes">Scope notes (optional)</label>
-                    <textarea id="scope_notes" name="scope_notes" rows="2" maxlength="2000">{{ is_string($scopeInput) ? $scopeInput : $goal->scope_notes }}</textarea>
+                    <textarea id="scope_notes" name="scope_notes" rows="2" maxlength="2000">{{ $scopeText }}</textarea>
                 </div>
 
                 <div>
