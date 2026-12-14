@@ -26,6 +26,35 @@ Key architectural and product decisions made while building this solution, linke
 - **Commits:** *(recorded in `Decision: D1` commits)*
 - **Looking back:** Starting with `composer check` and `check-submission.sh` before domain coding keeps every later commit idiomatic and verifiable.
 
+### D2. Switchable learner profiles without login; raw CV text is never kept
+
+- **When:** day 1
+- **Area:** data, privacy
+- **Context:** Reviewers need to compare two learners at once, and a CV holds personal data that the app does not need after the profile is built.
+- **Options considered:**
+  - Accounts with passwords and email addresses.
+  - Learner profiles stored in SQLite and picked through the session, with no login.
+- **Choice:** Switchable profiles held in the session, with two seeded fictional learners (a Django API builder and an API consumer). A CV comes from a text PDF (`smalot/pdfparser`), pasted text or a built-in fictional sample. It becomes a temporary draft; only the structured fields the learner confirms are saved, and the uploaded file and raw text are discarded. An unreadable PDF or no match shows a way to retry or enter skills manually.
+- **Why:** No login means no passwords or real emails to protect, and the seeded learners make the experience comparison usable on first boot. Trade-off: anyone using the app can open any profile, so it suits a local demo only.
+- **Agent's role:** A planning agent turned engineering spec §3.1 into the schema and shared contracts that the profile tasks build against.
+- **Commits:** *(recorded in `Decision: D2` commits)*
+- **Looking back:** to fill at the end
+
+### D3. Import the skill catalog with its ids; review unlisted skills
+
+- **When:** day 1
+- **Area:** domain, catalog
+- **Context:** `skills.json` is the required source of skills, yet learners will name skills it does not contain and must not be blocked by that.
+- **Options considered:**
+  - Accept only catalog skills.
+  - Add unlisted names straight to the catalog.
+  - Keep them private and pending until reviewed.
+- **Choice:** Import `skills.json` idempotently, keeping each `id`, `name` and `parent_id`; approved additions get higher ids. A graph service walks parents, children and siblings. An unlisted skill is usable at once as a private pending item, marked as having no catalog relationships. A plain `/review` page approves (new catalog skill), matches (existing skill) or declines (with a reason). Reviews add no proficiency claim and keep completed exercises.
+- **Why:** Original ids keep the data traceable to the starter file, and review stops duplicates and typos from entering the catalog. Trade-off: a second kind of skill that gap analysis has to handle.
+- **Agent's role:** A planning agent turned engineering spec §3.2 into the tables, relations and proposal states.
+- **Commits:** *(recorded in `Decision: D3` commits)*
+- **Looking back:** to fill at the end
+
 ### D4. Explainable gap analysis over a curated capability library
 
 - **When:** day 1
@@ -53,4 +82,19 @@ Key architectural and product decisions made while building this solution, linke
 - **Why:** Provider choice stays a configuration change, and a bad response is never partly saved. Trade-off: the fallbacks are plainer than LLM output and are extra code to maintain.
 - **Agent's role:** A planning agent fixed the interface, failure reasons and on-screen behavior in the shared contracts so parallel workers build against the same names.
 - **Commits:** *(recorded in `Decision: D5` commits)*
+- **Looking back:** to fill at the end
+
+### D6. Keep completed credit by outcome when a path changes
+
+- **When:** day 1
+- **Area:** progress, revisions
+- **Context:** The goal, gap, catalog or LLM availability can change after the learner has finished exercises, and that work must not be lost.
+- **Options considered:**
+  - Replace the path on every change.
+  - Append new steps and never remove any.
+  - Match steps by a stable outcome key and preview the difference first.
+- **Choice:** Each step stores a stable `outcome_key`, such as `laravel:list-endpoint`, with its exercise, rationale, estimate, completion criterion, status and order. A change first produces a preview listing added, removed, revised and retained completed steps. Applying it keeps credit for every completed step whose outcome still applies and adds new outcomes as pending steps. The progress view shows the next step and the time left.
+- **Why:** The learner sees what will change before it does, and a reworded exercise does not erase finished work. Trade-off: every path generator must produce the same key for the same outcome.
+- **Agent's role:** A planning agent turned engineering spec §3.5 into the path and step tables and the revision contract.
+- **Commits:** *(recorded in `Decision: D6` commits)*
 - **Looking back:** to fill at the end
