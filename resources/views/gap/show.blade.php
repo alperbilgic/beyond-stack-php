@@ -98,7 +98,7 @@
         </x-alert>
     @endforeach
 
-    @if ($report->fullyCovered)
+    @if ($showCoverage)
         <x-card title="Your profile already covers this outcome">
             <p>Your experience already shows everything this outcome needs:</p>
             <ul>

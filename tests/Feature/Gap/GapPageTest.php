@@ -19,10 +19,15 @@ use App\Models\LearningPath;
 use App\Models\Skill;
 use App\Models\SkillProposal;
 use App\Services\Gap\GapService;
+use App\Services\Path\PathGenerationService;
+use App\Services\Path\ProgressService;
 use App\Support\CurrentLearner;
 use Database\Seeders\LearnerSeeder;
 use Database\Seeders\SkillCatalogSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Sleep;
+use PDO;
 use Tests\TestCase;
 
 class GapPageTest extends TestCase
@@ -170,7 +175,7 @@ class GapPageTest extends TestCase
         $this->followingRedirects()
             ->post(route('gap.exclude', [$goal, $list->id]))
             ->assertOk()
-            ->assertSee('lists tasks')
+            ->assertSee('Leaving it out affects this part of it: “lists tasks”.')
             ->assertSee('Narrow the outcome')
             ->assertSee('Restore')
             ->assertSee('action="'.route('gap.narrow', $goal).'"', false)
@@ -267,6 +272,53 @@ class GapPageTest extends TestCase
         $this->assertSame(GapStatus::Excluded, $list->refresh()->gap_status);
     }
 
+    public function test_also_learn_lands_on_the_in_scope_requirement_sharing_the_skill(): void
+    {
+        $learner = $this->learner();
+        $goal = $this->goalFor($learner, self::TASK_API);
+        $this->get(route('gap.show', $goal))->assertOk();
+        $list = $this->requirement($goal, 'laravel:list-endpoint');
+        $create = $this->requirement($goal, 'laravel:create-endpoint');
+        $laravel = $this->skill('Laravel');
+        $this->assertSame($laravel->id, $list->skill_id);
+        $this->assertSame($laravel->id, $create->skill_id);
+        $this->post(route('gap.exclude', [$goal, $create->id]));
+
+        // The edit lands on the earlier, in-scope list requirement: no Restore hint.
+        $this->post(route('gap.targets.store', $goal), ['skill_id' => $laravel->id])
+            ->assertRedirect(route('gap.show', $goal))
+            ->assertSessionHas('status', 'Laravel is now part of this goal.');
+
+        $this->assertSame(RequirementSource::Added, $list->refresh()->source);
+        $this->assertSame(GapStatus::NeedsPractice, $list->gap_status);
+        $this->assertSame(GapStatus::Excluded, $create->refresh()->gap_status);
+    }
+
+    public function test_full_coverage_claim_is_withheld_while_an_essential_requirement_is_excluded(): void
+    {
+        $learner = $this->learner();
+        $this->knows($learner, 'REST API', SkillLevel::WorkIndependently, 'Implemented REST endpoints for a booking app');
+        $goal = $this->goalFor($learner, 'Build a Laravel API that lists tasks.');
+        $this->get(route('gap.show', $goal))->assertOk();
+        $list = $this->requirement($goal, 'laravel:list-endpoint');
+
+        $this->post(route('gap.exclude', [$goal, $list->id]));
+
+        // Only the carried HTTP basics stay in scope, so the gap counts as covered.
+        $this->assertTrue(app(GapService::class)->report($goal)->fullyCovered);
+        $this->get(route('gap.show', $goal))
+            ->assertOk()
+            ->assertSee('Laravel is essential to your outcome')
+            ->assertDontSee('Your profile already covers this outcome')
+            ->assertDontSee('Refine the goal');
+
+        $this->post(route('gap.restore', [$goal, $list->id]));
+        $this->get(route('gap.show', $goal))
+            ->assertOk()
+            ->assertDontSee('is essential to your outcome')
+            ->assertDontSee('Your profile already covers this outcome');
+    }
+
     public function test_full_coverage_shows_evidence_and_refine_offer(): void
     {
         $learner = $this->learner();
@@ -279,8 +331,7 @@ class GapPageTest extends TestCase
             ->assertOk()
             ->assertSee('Your profile already covers this outcome')
             ->assertSee('Built a task tracker API with Laravel')
-            ->assertSee('Refine the goal')
-            ->assertSee('href="'.route('goals.outcome', $goal).'"', false);
+            ->assertSee('<a class="btn btn-secondary" href="'.route('goals.outcome', $goal).'">Refine the goal</a>', false);
     }
 
     public function test_custom_target_shows_no_relationships_notice(): void
@@ -309,10 +360,20 @@ class GapPageTest extends TestCase
             'fallback_reason' => LlmFailureReason::ForcedOutage->value,
         ]);
 
+        $notice = 'The AI assistant is unavailable. Your text is kept: write the outcome and choose the skills yourself.';
+        $anchor = '<a href="'.route('goals.outcome', $goal).'">Edit the outcome and skills</a>';
         $this->get(route('gap.show', $goal))
             ->assertOk()
-            ->assertSee('The AI assistant is unavailable.')
-            ->assertSee('<a href="'.route('goals.outcome', $goal).'">', false);
+            ->assertSee($notice)
+            ->assertSee($anchor, false);
+
+        // The same goal after Build my path is under way: no notice, no link (q-012).
+        $this->post(route('path.build', $goal))->assertRedirect(route('path.show', $goal));
+        $this->assertSame(GoalStatus::Active, $goal->refresh()->status);
+        $this->get(route('gap.show', $goal))
+            ->assertOk()
+            ->assertDontSee('The AI assistant is unavailable.')
+            ->assertDontSee('Edit the outcome and skills');
 
         $plain = $this->goalFor($learner, 'Build a Laravel API that lists tasks');
         $this->get(route('gap.show', $plain))->assertOk()->assertDontSee('The AI assistant is unavailable.');
@@ -341,6 +402,91 @@ class GapPageTest extends TestCase
 
         $this->assertSame(1, LearningPath::query()->where('goal_id', $goal->id)->count());
         $this->assertSame(1, $goal->paths()->where('status', PathStatus::Active)->count());
+    }
+
+    /**
+     * Another request generates the path, activates the goal and the learner
+     * completes every step while this repeat submission recalculates the
+     * gap. The repeat must neither add a second path nor reopen the goal.
+     */
+    public function test_repeat_build_after_the_path_completed_mid_request_changes_nothing(): void
+    {
+        $learner = $this->learner();
+        $goal = $this->goalFor($learner, self::TASK_API);
+        $first = app(PathGenerationService::class)->generate($goal, app(GapService::class)->recalculate($goal));
+        $this->assertSame(GoalStatus::Draft, $goal->refresh()->status);
+
+        $interleaved = false;
+        GoalRequirement::saved(function () use (&$interleaved, $goal, $first): void {
+            if ($interleaved) {
+                return;
+            }
+            $interleaved = true;
+            Goal::query()->whereKey($goal->id)->update(['status' => GoalStatus::Active]);
+            foreach ($first->steps()->get() as $step) {
+                app(ProgressService::class)->complete($step);
+            }
+        });
+
+        $this->post(route('path.build', $goal))->assertRedirect(route('path.show', $goal));
+
+        $this->assertTrue($interleaved, 'The other request never ran.');
+        $this->assertSame(GoalStatus::Completed, $goal->refresh()->status);
+        $this->assertSame([$first->id], $goal->paths()->pluck('id')->map(fn (mixed $id): int => (int) $id)->all());
+        $this->assertSame(PathStatus::Completed, $first->refresh()->status);
+    }
+
+    /**
+     * Another request holds the SQLite write lock while this Build my path
+     * recalculates the gap. The recalculation backs off and retries once the
+     * other request commits, then the path is built as usual.
+     */
+    public function test_build_my_path_retries_a_recalculation_blocked_by_another_writer(): void
+    {
+        $file = (string) tempnam(sys_get_temp_dir(), 'gap-build-');
+        $default = DB::getDefaultConnection();
+        config(['database.connections.gap_overlap' => array_merge(
+            (array) config('database.connections.sqlite'),
+            ['database' => $file, 'busy_timeout' => 100],
+        )]);
+        DB::setDefaultConnection('gap_overlap');
+        $other = null;
+
+        try {
+            $this->artisan('migrate', ['--database' => 'gap_overlap'])->assertSuccessful();
+            $this->seed(SkillCatalogSeeder::class);
+            $learner = $this->learner();
+            $goal = $this->goalFor($learner, self::TASK_API);
+
+            $other = new PDO('sqlite:'.$file);
+            $other->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+            $other->setAttribute(PDO::ATTR_TIMEOUT, 1);
+            $other->exec('BEGIN DEFERRED TRANSACTION');
+            $other->exec("INSERT INTO learners (slug, display_name, created_at, updated_at) VALUES ('other-request', 'Other request', '2026-12-14 09:00:00', '2026-12-14 09:00:00')");
+
+            $committed = false;
+            Sleep::fake();
+            Sleep::whenFakingSleep(function () use ($other, &$committed): void {
+                if (! $committed) {
+                    $other->exec('COMMIT');
+                    $committed = true;
+                }
+            });
+
+            $this->post(route('path.build', $goal))->assertRedirect(route('path.show', $goal));
+
+            $this->assertTrue($committed, 'The recalculation never backed off from the lock.');
+            $this->assertSame(GoalStatus::Active, $goal->refresh()->status);
+            $this->assertSame(1, $goal->paths()->count());
+            $this->assertTrue($goal->requirements()->where('capability_key', 'laravel:list-endpoint')->exists());
+            $this->assertSame(0, DB::connection('gap_overlap')->transactionLevel());
+            $this->assertFalse(DB::connection('gap_overlap')->getPdo()->inTransaction(), 'A SQLite transaction was left open.');
+        } finally {
+            $other = null;
+            DB::purge('gap_overlap');
+            DB::setDefaultConnection($default);
+            @unlink($file);
+        }
     }
 
     public function test_build_my_path_needs_an_outcome(): void

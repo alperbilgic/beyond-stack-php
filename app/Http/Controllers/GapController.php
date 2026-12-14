@@ -20,8 +20,11 @@ use App\Services\Gap\GapEditService;
 use App\Services\Gap\GapService;
 use App\Services\Path\PathGenerationService;
 use App\Support\CurrentLearner;
+use Illuminate\Contracts\Database\ConcurrencyErrorDetector;
+use Illuminate\Database\Connection;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\View\View;
+use Throwable;
 
 /**
  * The gap page: the agreed outcome above the editable gap, the learner's
@@ -35,12 +38,19 @@ final class GapController extends Controller
     /** The requirement whose carry-over the learner corrects by answering the clarifying question. */
     private const REQUEST_BASICS = 'http:request-basics';
 
+    /** Tries of a Build my path step when another request holds the SQLite lock. */
+    private const BUILD_ATTEMPTS = 5;
+
+    /** Back-off before the next try, multiplied by the try number. */
+    private const BACKOFF_MS = 50;
+
     public function __construct(
         private readonly CurrentLearner $currentLearner,
         private readonly GapService $gap,
         private readonly GapEditService $edits,
         private readonly PathGenerationService $paths,
         private readonly CapabilityLibrary $library,
+        private readonly ConcurrencyErrorDetector $concurrency,
     ) {}
 
     public function show(int $goal): View
@@ -51,12 +61,15 @@ final class GapController extends Controller
         // A draft follows its latest outcome and profile; later the stored gap is only read.
         $report = $isDraft ? $this->gap->recalculate($goalModel) : $this->gap->report($goalModel);
         $outcome = trim((string) $goalModel->agreed_outcome);
+        $warnings = $this->essentialWarnings($report);
 
         return view('gap.show', [
             'goal' => $goalModel,
             'report' => $report,
             'outcome' => $outcome !== '' ? $outcome : null,
-            'essentialWarnings' => $this->essentialWarnings($report),
+            'essentialWarnings' => $warnings,
+            // An excluded essential requirement means the outcome cannot be shown as written.
+            'showCoverage' => $report->fullyCovered && $warnings === [],
             'showUnavailableNotice' => $isDraft && $goalModel->fallback_reason !== null,
             'hasPath' => $goalModel->paths()->exists(),
             'questionKey' => self::REQUEST_BASICS,
@@ -73,17 +86,27 @@ final class GapController extends Controller
                 ->with('status', 'Write the outcome you want to reach before building your path.');
         }
 
-        $status = self::goalStatus($goalModel->status);
-        if ($status === GoalStatus::Completed) {
+        if (self::goalStatus($goalModel->status) === GoalStatus::Completed) {
             return redirect()->route('path.show', $goalModel);
         }
 
-        $report = $this->gap->recalculate($goalModel);
-        $this->paths->generate($goalModel, $report);
+        $db = $goalModel->getConnection();
+        $report = $this->retryOnContention($db, fn (): GapReport => $this->gap->recalculate($goalModel));
 
-        if ($status === GoalStatus::Draft) {
-            $goalModel->update(['status' => GoalStatus::Active]);
-        }
+        // The completion check, the generation and the activation share one
+        // transaction, so a repeat submission that overlaps the completion of
+        // the path neither adds a second path nor reopens the goal.
+        $this->retryOnContention($db, fn () => $db->transaction(function () use ($goalModel, $report): void {
+            $current = Goal::query()->whereKey($goalModel->id)->firstOrFail();
+            if (self::goalStatus($current->status) === GoalStatus::Completed) {
+                return;
+            }
+
+            $this->paths->generate($current, $report);
+            Goal::query()->whereKey($current->id)
+                ->where('status', GoalStatus::Draft->value)
+                ->update(['status' => GoalStatus::Active->value]);
+        }));
 
         return redirect()->route('path.show', $goalModel);
     }
@@ -105,9 +128,11 @@ final class GapController extends Controller
         $goal = $request->goal();
         $skill = $request->skill();
 
-        $excluded = $this->excludedItemFor($this->edits->addTarget($goal, $skill), $skill);
-        $status = $excluded !== null
-            ? "{$excluded->skillLabel} is already part of this goal but out of scope. Use Restore to bring it back."
+        $landing = $this->requirementForTarget($goal, $skill);
+        $report = $this->edits->addTarget($goal, $skill);
+
+        $status = $landing !== null && self::gapStatus($landing->gap_status) === GapStatus::Excluded
+            ? self::labelOf($report, $landing).' is already part of this goal but out of scope. Use Restore to bring it back.'
             : "{$skill->name} is now part of this goal.";
 
         return redirect()->route('gap.show', $goal)->with('status', $status);
@@ -191,24 +216,61 @@ final class GapController extends Controller
     }
 
     /**
-     * The excluded item that an added target landed on: the same catalog
-     * skill, or a curated capability that practises it.
+     * The requirement GapEditService::addTarget works on for this skill: the
+     * goal's first requirement on the same catalog skill, else the one under
+     * the skill's capability key (the first curated capability that practises
+     * the skill, else its generic capability). Null when the edit adds one.
      */
-    private function excludedItemFor(GapReport $report, Skill $skill): ?GapItem
+    private function requirementForTarget(Goal $goal, Skill $skill): ?GoalRequirement
     {
-        foreach ($report->items as $item) {
-            if ($item->status !== GapStatus::Excluded) {
-                continue;
-            }
+        $bySkill = $goal->requirements()->where('skill_id', $skill->id)->orderBy('id')->first();
+        if ($bySkill !== null) {
+            return $bySkill;
+        }
 
-            if ($item->skillId === $skill->id
-                || ($this->library->has($item->capabilityKey)
-                    && in_array($skill->name, $this->library->get($item->capabilityKey)->catalogSkillNames, true))) {
-                return $item;
+        $key = $this->library->genericFor($skill->name)->key;
+        foreach ($this->library->all() as $capability) {
+            if (in_array($skill->name, $capability->catalogSkillNames, true)) {
+                $key = $capability->key;
+                break;
             }
         }
 
-        return null;
+        return $goal->requirements()->where('capability_key', $key)->orderBy('id')->first();
+    }
+
+    /**
+     * Runs work that owns its SQLite transaction, retrying with a back-off
+     * when another request holds the lock. A failed commit can leave the
+     * SQLite transaction open while Laravel's level is back at zero, so it is
+     * rolled back before the next try. Inside a caller's transaction the
+     * error is the caller's to handle, so there is one try only.
+     *
+     * @template T
+     *
+     * @param  callable(): T  $work
+     * @return T
+     */
+    private function retryOnContention(Connection $db, callable $work): mixed
+    {
+        $ownsTransaction = $db->transactionLevel() === 0;
+
+        return retry(
+            $ownsTransaction ? self::BUILD_ATTEMPTS : 1,
+            function () use ($db, $work, $ownsTransaction): mixed {
+                try {
+                    return $work();
+                } catch (Throwable $e) {
+                    if ($ownsTransaction && $db->transactionLevel() === 0 && $db->getPdo()->inTransaction()) {
+                        $db->getPdo()->rollBack();
+                    }
+
+                    throw $e;
+                }
+            },
+            fn (int $attempt): int => self::BACKOFF_MS * $attempt,
+            fn (Throwable $e): bool => $this->concurrency->causedByConcurrencyError($e),
+        );
     }
 
     private static function labelOf(GapReport $report, GoalRequirement $row): string
@@ -236,6 +298,11 @@ final class GapController extends Controller
     private function requirement(Goal $goal, int $id): GoalRequirement
     {
         return $goal->requirements()->findOrFail($id);
+    }
+
+    private static function gapStatus(mixed $value): GapStatus
+    {
+        return $value instanceof GapStatus ? $value : GapStatus::from((string) $value);
     }
 
     private static function goalStatus(mixed $value): GoalStatus
