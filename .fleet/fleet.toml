@@ -1,25 +1,15 @@
 # fleet settings for beyond-stack-php.
 
 [project]
-name = "beyond-stack-php"
-integration_branch = "fleet"
+name = "beyond-stack-php-v2"
+integration_branch = "fleet-v2"
 main_branch = "main"
-# Relative to repo root -> resolves to ../beyond-stack-php-worktrees (no local home path in git).
-worktrees = "../beyond-stack-php-worktrees"
-data = "~/.fleet/beyond-stack-php"
+# Relative to repo root -> resolves to ../beyond-stack-php-v2-worktrees (no local home path in git).
+worktrees = "../beyond-stack-php-v2-worktrees"
+data = "~/.fleet/beyond-stack-php-v2"
 
 [plans]
-CAP = "docs/plans/cap.md"
-AGENT = "docs/plans/agent.md"
-BASE = "docs/plans/base.md"
-PROFILE = "docs/plans/profile.md"
-GOAL = "docs/plans/goal.md"
-GAP = "docs/plans/gap.md"
-ACCEPT = "docs/plans/accept.md"
-PATH = "docs/plans/path.md"
-REVIEW = "docs/plans/review.md"
-BUDGET = "docs/plans/budget.md"
-FINAL = "docs/plans/final.md"
+# Filled in by the V2 Fleet planner from docs/v2-ux-spec.md.
 
 [pr]
 publish = "task"
@@ -46,7 +36,7 @@ estimate_gb = 1
 env = {}
 
 [rules]
-files = ["AGENTS.md", "CLAUDE.md", "docs/engineering-spec.md", "docs/plans/00-contracts.md", "docs/decisions.md"]
+files = ["AGENTS.md", "CLAUDE.md", "docs/engineering-spec.md", "docs/v2-ux-spec.md", "docs/plans/00-contracts.md", "docs/decisions.md"]
 decisions_file = "docs/decisions.md"
 
 [defaults]
@@ -61,7 +51,7 @@ escalate = "opus"
 
 [agents]
 # fable and astra: consultation only (owner's standing rule), never a row's default.
-allowed = ["opus", "sonnet", "gpt", "agy-neon", "agy-argon", "fable", "astra"]
+allowed = ["opus", "sonnet", "gpt", "agy-neon", "fable", "astra"]
 
 [consult]
 top = ["codex", "claude"]
