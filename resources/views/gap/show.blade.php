@@ -82,13 +82,13 @@
         @if ($goal->scope_notes)
             <p>{{ $goal->scope_notes }}</p>
         @endif
-        @if ($capabilityCount > 0)
+        @if ($report->items === [])
+            <p class="muted">No requirements yet. Write or edit the outcome to see what it takes.</p>
+        @else
             <p class="form-inline num">
                 <x-badge tone="primary">{{ $capabilityCount }} {{ \Illuminate\Support\Str::plural('capability', $capabilityCount) }}</x-badge>
                 <x-badge tone="primary">{{ $skillCount }} {{ \Illuminate\Support\Str::plural('skill', $skillCount) }}</x-badge>
             </p>
-        @elseif ($report->items === [])
-            <p class="muted">No requirements yet. Write or edit the outcome to see what it takes.</p>
         @endif
         @if ($essentialWarnings !== [])
             <p><a href="#gap-out-of-scope">An essential skill is out of scope. Review it</a></p>

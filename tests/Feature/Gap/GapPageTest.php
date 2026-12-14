@@ -83,6 +83,22 @@ class GapPageTest extends TestCase
         $this->assertStringContainsString('3 skills', $summary);
     }
 
+    public function test_summary_shows_zero_counts_when_every_requirement_is_out_of_scope(): void
+    {
+        $goal = $this->goalWithEveryState($this->learner());
+        foreach ($goal->requirements()->where('gap_status', '!=', GapStatus::Excluded->value)->get() as $requirement) {
+            $this->post(route('gap.exclude', [$goal, $requirement->id]));
+        }
+
+        $html = (string) $this->get(route('gap.show', $goal))->assertOk()->getContent();
+
+        $summary = $this->textOf($html, 'learning-target-summary');
+        $this->assertStringContainsString('0 capabilities', $summary);
+        $this->assertStringContainsString('0 skills', $summary);
+        $this->assertStringContainsString('id="gap-out-of-scope"', $html);
+        $this->assertStringNotContainsString('id="gap-to-practice"', $html);
+    }
+
     public function test_sections_appear_in_order(): void
     {
         $learner = $this->learner();
