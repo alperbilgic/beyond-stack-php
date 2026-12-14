@@ -6,6 +6,7 @@ namespace Tests\Feature\Shell;
 
 use App\Models\Learner;
 use App\Services\Llm\LlmOutageSwitch;
+use Database\Seeders\SkillCatalogSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -29,6 +30,7 @@ class LlmOutageToggleTest extends TestCase
 
     public function test_llm_status_pill_and_toggle_keep_their_copy(): void
     {
+        $this->seed(SkillCatalogSeeder::class);
         $learner = Learner::factory()->create(['display_name' => 'Pill Learner']);
         $this->post(route('learners.switch', $learner));
 

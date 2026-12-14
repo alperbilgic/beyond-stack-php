@@ -40,7 +40,7 @@ class JourneyBarTest extends TestCase
     {
         $page = $this->get(route('learners.index'))->assertOk()->getContent();
 
-        $this->assertSame([], $this->stages((string) $page));
+        $this->assertCount(0, $this->journeyBars((string) $page));
     }
 
     public function test_new_learner_is_on_profile_stage(): void
@@ -211,31 +211,38 @@ class JourneyBarTest extends TestCase
     }
 
     /**
+     * @return list<DOMElement>
+     */
+    private function journeyBars(string $html): array
+    {
+        $document = new DOMDocument;
+        @$document->loadHTML('<?xml encoding="utf-8"?>'.$html);
+        $bars = (new DOMXPath($document))->query('//nav[contains(concat(" ", @class, " "), " journey-bar ")]');
+        $this->assertNotFalse($bars);
+
+        return array_values(array_filter(iterator_to_array($bars), fn (mixed $bar): bool => $bar instanceof DOMElement));
+    }
+
+    /**
      * The journey bar's stages in page order; empty when the page has no bar.
      *
      * @return list<array{label: string, current: bool, done: bool, href: ?string}>
      */
     private function stages(string $html): array
     {
-        $document = new DOMDocument;
-        @$document->loadHTML('<?xml encoding="utf-8"?>'.$html);
-        $xpath = new DOMXPath($document);
-
-        $items = $xpath->query('//nav[contains(concat(" ", @class, " "), " journey-bar ")]//li');
-        $this->assertNotFalse($items);
-
         $stages = [];
-        foreach ($items as $item) {
-            $this->assertInstanceOf(DOMElement::class, $item);
-            $target = $item->getElementsByTagName('a')->item(0) ?? $item->getElementsByTagName('span')->item(0);
-            $this->assertInstanceOf(DOMElement::class, $target);
+        foreach ($this->journeyBars($html) as $bar) {
+            foreach ($bar->getElementsByTagName('li') as $item) {
+                $target = $item->getElementsByTagName('a')->item(0) ?? $item->getElementsByTagName('span')->item(0);
+                $this->assertInstanceOf(DOMElement::class, $target);
 
-            $stages[] = [
-                'label' => trim($target->textContent),
-                'current' => $target->getAttribute('aria-current') === 'step',
-                'done' => in_array('is-done', explode(' ', $item->getAttribute('class')), true),
-                'href' => $target->tagName === 'a' ? $target->getAttribute('href') : null,
-            ];
+                $stages[] = [
+                    'label' => trim($target->textContent),
+                    'current' => $target->getAttribute('aria-current') === 'step',
+                    'done' => in_array('is-done', explode(' ', $item->getAttribute('class')), true),
+                    'href' => $target->tagName === 'a' ? $target->getAttribute('href') : null,
+                ];
+            }
         }
 
         return $stages;

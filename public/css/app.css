@@ -12,6 +12,8 @@
     --bg-subtle: #f1f5f9;
     --border: #e2e8f0;
     --border-strong: #cbd5e1;
+    /* Boundary of form controls: at least 3:1 on every surface (WCAG 1.4.11). */
+    --border-control: #64748b;
     --ink-primary: #0f172a;
     --ink-secondary: #334155;
     --ink-muted: #64748b;
@@ -145,7 +147,7 @@ select,
 textarea {
     max-width: 100%;
     padding: 0.5rem 0.65rem;
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     background: var(--bg-surface);
 }
@@ -360,8 +362,26 @@ main.container {
 }
 
 .journey-bar li.is-active {
+    padding-top: calc(0.35rem - 3px);
+    border-top-width: 6px;
     border-top-color: var(--primary);
     color: var(--primary);
+    font-weight: 800;
+}
+
+/*
+ * Marks that do not rely on colour. The empty alternative text keeps them out
+ * of screen readers, which get aria-current and "(done)" from the markup; the
+ * plain declaration is for browsers without that syntax.
+ */
+.journey-bar li.is-done > :first-child::after {
+    content: " \2713";
+    content: " \2713" / "";
+}
+
+.journey-bar li.is-active > :first-child::before {
+    content: "\25B6  ";
+    content: "\25B6  " / "";
 }
 
 /* Card */
@@ -599,6 +619,14 @@ main.container {
     font-variant-numeric: tabular-nums;
 }
 
+/* Muted ink is below AA on the danger, info and primary tints. */
+.alert .muted,
+.callout .muted,
+.hero .muted,
+.diff-removed .muted {
+    color: var(--ink-secondary);
+}
+
 /* Revision diff */
 
 .diff-added,
@@ -669,11 +697,6 @@ main.container {
 .step-completed {
     border-color: var(--success-border);
     background: var(--success-tint);
-}
-
-/* Muted ink is below AA on the success tint. */
-.step-completed .muted {
-    color: var(--ink-secondary);
 }
 
 .step-next {
