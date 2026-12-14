@@ -39,6 +39,31 @@ final class ProfileService
         );
     }
 
+    /** Adds a skill. Adding one already listed without evidence keeps its evidence. */
+    public function addSkill(Learner $l, Skill $s, SkillIntent $i, SkillLevel $lvl, ?string $evidence): LearnerSkill
+    {
+        $evidence ??= $l->skills()->where('skill_id', $s->id)->where('intent', $i->value)->first()?->evidence_note;
+
+        return $this->setSkill($l, $s, $i, $lvl, $evidence);
+    }
+
+    public function updateSkill(LearnerSkill $ls, SkillIntent $i, SkillLevel $lvl, ?string $evidence): void
+    {
+        $ls->update(['intent' => $i->value, 'level' => $lvl->value, 'evidence_note' => $evidence]);
+    }
+
+    /** Whether the learner has another entry for the same skill under this intent. */
+    public function listsElsewhere(LearnerSkill $ls, SkillIntent $i): bool
+    {
+        return LearnerSkill::query()
+            ->whereKeyNot($ls->id)
+            ->where('learner_id', $ls->learner_id)
+            ->where('skill_id', $ls->skill_id)
+            ->where('custom_name', $ls->custom_name)
+            ->where('intent', $i->value)
+            ->exists();
+    }
+
     public function removeSkill(LearnerSkill $ls): void
     {
         $ls->delete();

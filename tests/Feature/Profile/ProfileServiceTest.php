@@ -106,6 +106,25 @@ class ProfileServiceTest extends TestCase
         $this->assertSame($target->id, $learner->skills()->sole()->id);
     }
 
+    public function test_adding_and_updating_a_skill(): void
+    {
+        $learner = Learner::factory()->create();
+        $skill = Skill::query()->where('name', 'Django')->firstOrFail();
+        $profiles = app(ProfileService::class);
+        $known = $profiles->addSkill($learner, $skill, SkillIntent::Known, SkillLevel::Unknown, 'Built a tracker.');
+
+        $again = $profiles->addSkill($learner, $skill, SkillIntent::Known, SkillLevel::GuideOthers, null);
+        $this->assertSame('Built a tracker.', $again->evidence_note);
+        $this->assertFalse($profiles->listsElsewhere($known, SkillIntent::Target));
+
+        $profiles->addSkill($learner, $skill, SkillIntent::Target, SkillLevel::Unknown, null);
+        $this->assertTrue($profiles->listsElsewhere($known, SkillIntent::Target));
+
+        $profiles->updateSkill($again, SkillIntent::Known, SkillLevel::FollowExample, null);
+        $this->assertSame(SkillLevel::FollowExample, $again->fresh()->level);
+        $this->assertNull($again->fresh()->evidence_note);
+    }
+
     public function test_context_snapshot(): void
     {
         $learner = Learner::factory()->create([
