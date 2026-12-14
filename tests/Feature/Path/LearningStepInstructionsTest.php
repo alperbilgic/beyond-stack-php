@@ -51,10 +51,6 @@ class LearningStepInstructionsTest extends TestCase
 
         $this->assertSame(['instructions'], array_values(array_diff($before, Schema::getColumnListing('learning_steps'))));
         $this->assertSame([], array_values(array_diff(Schema::getColumnListing('learning_steps'), $before)));
-        $this->assertSame(DB::table('migrations')->count(), count(array_diff(
-            DB::table('migrations')->pluck('migration')->all(),
-            [self::MIGRATION],
-        )), 'Every other migration stays applied.');
 
         $this->migrateInstructions();
         $this->assertSame($before, Schema::getColumnListing('learning_steps'));
@@ -83,6 +79,10 @@ class LearningStepInstructionsTest extends TestCase
             ['Do x', 'Do y'],
             (new LearningStep(['instructions' => ["\u{00A0}Do x\u{2003}", "\u{00A0}", "\u{3000}\u{FEFF}", 'Do y']]))->instructionList(),
         );
+        $this->assertSame(
+            ['Do x', 'Do y'],
+            (new LearningStep(['instructions' => ["\0Do x\0", "\0", "\0 \0", 'Do y']]))->instructionList(),
+        );
     }
 
     public function test_digest_changes_with_order_and_text(): void
@@ -101,16 +101,33 @@ class LearningStepInstructionsTest extends TestCase
         $this->assertSame($empty, $digest(null));
     }
 
+    public function test_rollback_reaches_the_migration_below_a_newer_batch(): void
+    {
+        $batch = (int) DB::table('migrations')->where('migration', self::MIGRATION)->value('batch');
+        DB::table('migrations')->insert(['migration' => '2099_01_01_000000_a_later_unrelated_migration', 'batch' => $batch + 1]);
+        $this->assertSame($batch + 1, (int) DB::table('migrations')->max('batch'));
+
+        $this->rollBackInstructions();
+
+        $this->assertFalse(Schema::hasColumn('learning_steps', 'instructions'));
+        $this->assertTrue(DB::table('migrations')->where('migration', '2099_01_01_000000_a_later_unrelated_migration')->exists());
+    }
+
     /**
-     * Rolls back this migration alone, whatever migrations run after it.
+     * Rolls back this migration alone: its own recorded batch and its own
+     * file, whatever migrations or batches come after it. Every other
+     * migration row survives.
      */
     private function rollBackInstructions(): void
     {
-        $this->assertTrue(DB::table('migrations')->where('migration', self::MIGRATION)->exists());
+        $batch = DB::table('migrations')->where('migration', self::MIGRATION)->value('batch');
+        $this->assertNotNull($batch, 'The instructions migration is applied.');
+        $others = DB::table('migrations')->where('migration', '!=', self::MIGRATION)->orderBy('id')->get()->all();
 
-        $this->artisan('migrate:rollback', ['--path' => self::path(), '--realpath' => true])->assertSuccessful();
+        $this->artisan('migrate:rollback', ['--batch' => (int) $batch, '--path' => self::path(), '--realpath' => true])->assertSuccessful();
 
         $this->assertFalse(DB::table('migrations')->where('migration', self::MIGRATION)->exists());
+        $this->assertEquals($others, DB::table('migrations')->orderBy('id')->get()->all(), 'Every other migration row survives.');
     }
 
     private function migrateInstructions(): void

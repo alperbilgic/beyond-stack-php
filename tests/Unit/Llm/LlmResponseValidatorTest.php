@@ -105,7 +105,7 @@ class LlmResponseValidatorTest extends TestCase
     public function test_unicode_padding_around_instructions_is_trimmed(): void
     {
         $response = $this->path();
-        $response->steps[0]->instructions = ["\u{00A0}Do x\u{00A0}", "\u{3000}Do y ", "\tDo z\u{FEFF}"];
+        $response->steps[0]->instructions = ["\u{00A0}Do x\u{00A0}", "\u{3000}Do y\0", "\0\tDo z\u{FEFF}"];
 
         $result = (new LlmResponseValidator)->personalizedPath($response, $this->gap());
 
@@ -151,6 +151,9 @@ class LlmResponseValidatorTest extends TestCase
             'a bullet character without a space' => [['Do x', '•Do y', 'Do z']],
             'an en dash bullet' => [['Do x', 'Do y', '– Do z']],
             'a non-breaking space only' => [['Do x', "\u{00A0}", 'Do z']],
+            'a NUL only' => [['Do x', "\0", 'Do z']],
+            'a NUL before a number' => [["\0".'1. Do x', 'Do y', 'Do z']],
+            'a NUL before a bullet' => [['Do x', "\0- Do y", 'Do z']],
             'a non-breaking space before a number' => [["\u{00A0}1. Do x", 'Do y', 'Do z']],
         ];
     }

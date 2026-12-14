@@ -6,8 +6,12 @@ namespace App\Data;
 
 final readonly class PlannedStep
 {
-    /** Whitespace and invisible characters: \s, Unicode separators, zero-width characters and the BOM. */
-    private const BLANK = '[\s\p{Z}\x{200B}-\x{200D}\x{2060}\x{FEFF}]';
+    /**
+     * Blank and invisible characters, as a regex character class: \s,
+     * Unicode separators, control characters (NUL and the rest of what PHP's
+     * trim() strips), zero-width characters and the BOM.
+     */
+    public const INSTRUCTION_BLANK = '[\s\p{Z}\p{Cc}\x{200B}-\x{200D}\x{2060}\x{FEFF}]';
 
     public function __construct(
         public string $outcomeKey,
@@ -62,14 +66,15 @@ final readonly class PlannedStep
     }
 
     /**
-     * An instruction without leading or trailing whitespace of any kind:
-     * Unicode spaces such as the non-breaking space, and the invisible
-     * zero-width characters and byte order mark. The one trim rule for the
+     * An instruction without leading or trailing blank characters of any
+     * kind (INSTRUCTION_BLANK): Unicode spaces such as the non-breaking
+     * space, control characters such as NUL, zero-width characters and the
+     * byte order mark. The one trim rule for the
      * LLM response, the typed plan and the stored list. Invalid UTF-8 gives ''.
      */
     public static function trimInstruction(string $instruction): string
     {
-        return preg_replace('/^'.self::BLANK.'+|'.self::BLANK.'+$/u', '', $instruction) ?? '';
+        return preg_replace('/^'.self::INSTRUCTION_BLANK.'+|'.self::INSTRUCTION_BLANK.'+$/u', '', $instruction) ?? '';
     }
 
     /**
