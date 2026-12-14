@@ -267,17 +267,19 @@ final class GapService
     }
 
     /**
-     * A selected target skill whose generic item would repeat a skill the
-     * outcome's capabilities already practise.
+     * A selected catalog target whose generic item would repeat a skill the
+     * outcome's capabilities already practise. Only the redundant generic
+     * key is hidden: a proposal relinked to that skill keeps its own stable
+     * outcome key and stays in the gap.
      *
      * @param  array<int, true>  $covered
      */
     private function isCoveredTarget(GoalRequirement $row, array $covered): bool
     {
         return self::source($row->source) === RequirementSource::Target
-            && $row->skill_id !== null
-            && isset($covered[$row->skill_id])
-            && ! $this->library->has($row->capability_key);
+            && $row->skill !== null
+            && isset($covered[$row->skill->id])
+            && $row->capability_key === $this->library->genericFor($row->skill->name)->key;
     }
 
     /**

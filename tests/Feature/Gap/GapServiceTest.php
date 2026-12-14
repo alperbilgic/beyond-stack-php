@@ -306,6 +306,34 @@ class GapServiceTest extends TestCase
         $this->assertSame('custom:htmx', $requirement->refresh()->capability_key);
     }
 
+    public function test_proposal_matched_to_a_covered_skill_stays_in_the_gap(): void
+    {
+        $learner = Learner::factory()->create();
+        $goal = $this->goalFor($learner, self::TASK_API);
+        $proposal = SkillProposal::factory()->create(['learner_id' => $learner->id, 'proposed_name' => 'Laravel framework']);
+        $requirement = GoalRequirement::query()->create([
+            'goal_id' => $goal->id,
+            'skill_id' => $this->skillId('Laravel'),
+            'skill_proposal_id' => $proposal->id,
+            'custom_skill_name' => null,
+            'capability_key' => 'custom:laravel-framework',
+            'source' => RequirementSource::Target,
+            'required_level' => SkillLevel::WorkIndependently,
+            'reason' => 'The stated outcome needs Laravel framework.',
+            'gap_status' => GapStatus::NeedsPractice,
+            'is_essential' => true,
+        ]);
+
+        $report = $this->service()->recalculate($goal);
+
+        $matched = $this->item($report, 'custom:laravel-framework');
+        $this->assertSame($requirement->id, $matched->requirementId);
+        $this->assertSame($this->skillId('Laravel'), $matched->skillId);
+        $this->assertContains('custom:laravel-framework', $report->keys());
+        $this->assertNotNull($report->byKey('laravel:list-endpoint'));
+        $this->assertSame('custom:laravel-framework', $requirement->refresh()->capability_key);
+    }
+
     public function test_fully_covered_outcome(): void
     {
         $learner = Learner::factory()->create();
