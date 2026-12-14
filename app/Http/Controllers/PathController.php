@@ -47,6 +47,7 @@ final class PathController extends Controller
                 'nextStep' => null,
                 'completedSteps' => new Collection,
                 'openOptionalSteps' => new Collection,
+                'historySteps' => new Collection,
                 'carriedItems' => $carriedItems,
                 'progressPercent' => 0,
                 'isBasicFallback' => false,
@@ -54,7 +55,9 @@ final class PathController extends Controller
             ]);
         }
 
-        $steps = $path->steps()->get();
+        // History entries a revision left for credit are listed apart from the current steps.
+        $steps = $this->progress->currentSteps($path);
+        $historySteps = $this->progress->historySteps($path);
         $summary = $this->progress->summary($path);
         $nextStep = $summary->nextStepId !== null
             ? $steps->firstWhere('id', $summary->nextStepId)
@@ -77,6 +80,7 @@ final class PathController extends Controller
             'nextStep' => $nextStep,
             'completedSteps' => $completedSteps,
             'openOptionalSteps' => $openOptionalSteps,
+            'historySteps' => $historySteps,
             'carriedItems' => $carriedItems,
             'progressPercent' => $this->progress->progressPercent($path),
             'isBasicFallback' => $mode === PathGenerationMode::BasicFallback,

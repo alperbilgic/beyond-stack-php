@@ -44,6 +44,9 @@ final class GapController extends Controller
     /** Back-off before the next try, multiplied by the try number. */
     private const BACKOFF_MS = 50;
 
+    /** Seconds a request may take on top of the LLM's own timeouts. */
+    private const TIME_MARGIN_SECONDS = 15;
+
     public function __construct(
         private readonly CurrentLearner $currentLearner,
         private readonly GapService $gap,
@@ -90,6 +93,12 @@ final class GapController extends Controller
             return redirect()->route('path.show', $goalModel);
         }
 
+        // An established path changes only through a preview the learner applies (D6).
+        if (self::goalStatus($goalModel->status) === GoalStatus::Active && $goalModel->activePath() !== null) {
+            return redirect()->route('revision.preview', ['goal' => $goalModel, 'source' => 'gap']);
+        }
+
+        self::allowLlmTime();
         $db = $goalModel->getConnection();
         $report = $this->retryOnContention($db, fn (): GapReport => $this->gap->recalculate($goalModel));
 
@@ -284,6 +293,21 @@ final class GapController extends Controller
             fn (int $attempt): int => self::BACKOFF_MS * $attempt,
             fn (Throwable $e): bool => $this->concurrency->causedByConcurrencyError($e),
         );
+    }
+
+    /**
+     * Generating the path can take the LLM client's timeout on every try,
+     * which is more than PHP's usual 30 second limit. An unlimited run stays
+     * unlimited.
+     */
+    private static function allowLlmTime(): void
+    {
+        $needed = config()->integer('llm.timeout_seconds') * (config()->integer('llm.max_retries') + 1) + self::TIME_MARGIN_SECONDS;
+        $limit = (int) ini_get('max_execution_time');
+
+        if ($limit !== 0 && $limit < $needed) {
+            set_time_limit($needed);
+        }
     }
 
     private static function labelOf(GapReport $report, GoalRequirement $row): string
