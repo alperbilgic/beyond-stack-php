@@ -1,5 +1,8 @@
 @extends('layouts.app')
 
+@inject('currentLearner', 'App\Support\CurrentLearner')
+@inject('dailyBudget', 'App\Services\Budget\DailyBudgetService')
+
 @section('title', 'Learning path')
 
 @push('styles')
@@ -48,10 +51,34 @@
         padding: 0;
         margin: 0;
     }
+
+    .path-layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(16rem, 20rem);
+        gap: var(--space);
+        align-items: start;
+    }
+
+    @media (max-width: 52rem) {
+        .path-layout {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
 </style>
 @endpush
 
 @section('content')
+    @php
+        $budgetLearner = $currentLearner->get();
+        $today = \Carbon\CarbonImmutable::today();
+        $dailyFocus = ($budgetLearner !== null && $path !== null)
+            ? $dailyBudget->focusFor($budgetLearner, $path, $today)
+            : null;
+        if ($budgetLearner !== null) {
+            $dailyBudget->touch($budgetLearner, $today);
+        }
+    @endphp
+
     <div class="path-header">
         <div class="stack">
             <h1>Learning path</h1>
@@ -71,6 +98,8 @@
         </div>
     </div>
 
+    <div class="path-layout">
+        <div class="stack">
     @if ($path === null || $summary === null)
         <x-card title="No path yet">
             <p>No learning path has been built for this goal yet.</p>
@@ -178,6 +207,15 @@
                     @endif
                 </x-card>
             @elseif ($nextStep !== null)
+                @if ($dailyFocus !== null && $budgetLearner !== null)
+                    @include('budget._focus', [
+                        'focus' => $dailyFocus,
+                        'nextStep' => $nextStep,
+                        'outcomeText' => $outcomeText,
+                        'learner' => $budgetLearner,
+                    ])
+                @endif
+
                 <x-card title="Next exercise" id="next-exercise">
                     <article class="step step-next stack">
                         <div class="step-header">
@@ -314,4 +352,12 @@
             </x-card>
         @endif
     @endif
+        </div>
+
+        @if ($budgetLearner !== null)
+            <aside class="stack" aria-label="Daily time budget">
+                @include('budget._form', ['learner' => $budgetLearner])
+            </aside>
+        @endif
+    </div>
 @endsection

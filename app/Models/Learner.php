@@ -5,11 +5,15 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Enums\GoalStatus;
+use Carbon\CarbonImmutable;
 use Database\Factories\LearnerFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
+/**
+ * @property ?CarbonImmutable $last_active_on
+ */
 class Learner extends Model
 {
     /** @use HasFactory<LearnerFactory> */
@@ -23,6 +27,7 @@ class Learner extends Model
         'display_name',
         'experience_summary',
         'daily_budget_minutes',
+        'last_active_on',
     ];
 
     /**
@@ -32,6 +37,7 @@ class Learner extends Model
     {
         return [
             'daily_budget_minutes' => 'integer',
+            'last_active_on' => 'immutable_date',
         ];
     }
 
