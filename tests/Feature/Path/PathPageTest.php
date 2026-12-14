@@ -63,7 +63,7 @@ class PathPageTest extends TestCase
 
         $step1 = LearningStep::factory()->for($path, 'path')->create([
             'outcome_key' => 'laravel:list-endpoint',
-            'skill_label' => 'Laravel',
+            'skill_label' => 'PHP Routing',
             'title' => 'Port a list endpoint you have written before',
             'exercise' => 'Create GET /tasks in Laravel.',
             'rationale' => 'Built REST endpoints with Django REST framework, so skip HTTP basics and port directly.',
@@ -76,7 +76,7 @@ class PathPageTest extends TestCase
 
         LearningStep::factory()->for($path, 'path')->create([
             'outcome_key' => 'laravel:create-endpoint',
-            'skill_label' => 'Laravel',
+            'skill_label' => 'PHP Validation',
             'title' => 'Accept a new task with POST /tasks',
             'exercise' => 'Validate the payload and return 201.',
             'rationale' => 'Builds on your list endpoint.',
@@ -91,14 +91,15 @@ class PathPageTest extends TestCase
             ->get(route('path.show', $goal))
             ->assertOk()
             ->assertSee('Build a Laravel API that lists tasks and accepts a new task.')
-            ->assertSee('Laravel')
+            ->assertSee('PHP Routing')
             ->assertSee('Port a list endpoint you have written before')
             ->assertSee('Create GET /tasks in Laravel.')
             ->assertSee('Built REST endpoints with Django REST framework, so skip HTTP basics and port directly.')
             ->assertSee('20 minutes')
             ->assertSee('A request returns two example tasks as JSON.')
             ->assertSee('Check the criterion first: '.$step1->completion_criterion)
-            ->assertSee('50 minutes')
+            ->assertSeeText('Total estimated time: 50 minutes')
+            ->assertSeeText('Time left: 50 minutes')
             ->assertSee('What counted toward this goal')
             ->assertSee('REST API')
             ->assertSee('Carried over from Django: Implemented REST endpoints for a task tracker.')
@@ -119,7 +120,7 @@ class PathPageTest extends TestCase
             'total_estimated_minutes' => 20,
             'status' => PathStatus::Active,
         ]);
-        LearningStep::factory()->for($path, 'path')->create([
+        $step = LearningStep::factory()->for($path, 'path')->create([
             'estimated_minutes' => 20,
             'status' => StepStatus::Pending,
             'sort_order' => 1,
@@ -132,7 +133,9 @@ class PathPageTest extends TestCase
             ->get(route('path.show', $goal))
             ->assertOk()
             ->assertSee('Basic path (LLM unavailable)')
-            ->assertDontSee('Retry personalization');
+            ->assertSee('You can start this basic path now while the LLM is unavailable.')
+            ->assertDontSee('Retry personalization')
+            ->assertDontSee('retry personalization');
 
         Route::post('/goals/{goal}/path/retry', fn () => 'retry')->name('path.retry');
         Route::getRoutes()->refreshNameLookups();
@@ -143,6 +146,18 @@ class PathPageTest extends TestCase
             ->assertSee('Basic path (LLM unavailable)')
             ->assertSee('Retry personalization')
             ->assertSee(route('path.retry', $goal));
+
+        // Once completed, the banner does not tell the learner to "start this basic path now".
+        $step->update(['status' => StepStatus::Completed, 'completed_at' => now()]);
+        $path->update(['status' => PathStatus::Completed]);
+        $goal->update(['status' => GoalStatus::Completed]);
+
+        $this->withSession([CurrentLearner::SESSION_KEY => $learner->id])
+            ->get(route('path.show', $goal))
+            ->assertOk()
+            ->assertSee('Basic path (LLM unavailable)')
+            ->assertDontSee('You can start this basic path now')
+            ->assertSee('Retry personalization');
     }
 
     public function test_mark_complete_then_return_shows_next(): void
@@ -192,7 +207,8 @@ class PathPageTest extends TestCase
             ->assertSee('Create a new task endpoint')
             ->assertSee('Create POST /tasks in Laravel.')
             ->assertSee('Check the criterion first: '.$step2->completion_criterion)
-            ->assertSee('30 minutes');
+            ->assertSeeText('Total estimated time: 50 minutes')
+            ->assertSeeText('Time left: 30 minutes');
 
         // Repeated submit changes nothing.
         $this->travel(5)->minutes();
@@ -216,7 +232,7 @@ class PathPageTest extends TestCase
         ]);
 
         $step1 = LearningStep::factory()->for($path, 'path')->create([
-            'skill_label' => 'Laravel',
+            'skill_label' => 'PHP Routing',
             'title' => 'Port a list endpoint you have written before',
             'completion_criterion' => 'A request returns two example tasks as JSON.',
             'estimated_minutes' => 20,
@@ -226,7 +242,7 @@ class PathPageTest extends TestCase
             'is_optional' => false,
         ]);
         $step2 = LearningStep::factory()->for($path, 'path')->create([
-            'skill_label' => 'Laravel',
+            'skill_label' => 'PHP Validation',
             'title' => 'Create a new task endpoint',
             'completion_criterion' => 'POST /tasks returns 201.',
             'estimated_minutes' => 30,
@@ -250,7 +266,8 @@ class PathPageTest extends TestCase
             ->assertSee($step1->completion_criterion)
             ->assertSee($step2->title)
             ->assertSee($step2->completion_criterion)
-            ->assertSee('0 minutes');
+            ->assertSeeText('Total estimated time: 50 minutes')
+            ->assertSeeText('Time left: 0 minutes');
     }
 
     public function test_other_learners_step_and_goal_are_404(): void
@@ -285,6 +302,15 @@ class PathPageTest extends TestCase
 
         $this->assertSame(StepStatus::Pending, $stepB->fresh()->status);
         $this->assertNull($stepB->fresh()->completed_at);
+
+        // Overflowed numeric ids return 404 rather than raising a TypeError (500).
+        $overflowId = '99999999999999999999999';
+        $this->withSession([CurrentLearner::SESSION_KEY => $learnerA->id])
+            ->get("/goals/{$overflowId}/path")
+            ->assertNotFound();
+        $this->withSession([CurrentLearner::SESSION_KEY => $learnerA->id])
+            ->post("/steps/{$overflowId}/complete")
+            ->assertNotFound();
     }
 
     public function test_routes_redirect_to_learner_picker_without_selected_learner(): void
@@ -314,5 +340,24 @@ class PathPageTest extends TestCase
             ->assertOk()
             ->assertSee('Learn Laravel APIs')
             ->assertSee('No learning path has been built for this goal yet.');
+    }
+
+    public function test_path_page_handles_zero_step_fully_covered_path(): void
+    {
+        $learner = Learner::factory()->create();
+        $goal = Goal::factory()->for($learner)->create([
+            'agreed_outcome' => 'Build a REST API in Laravel.',
+            'status' => GoalStatus::Active,
+        ]);
+        LearningPath::factory()->for($goal)->create([
+            'total_estimated_minutes' => 0,
+            'status' => PathStatus::Active,
+        ]);
+
+        $this->withSession([CurrentLearner::SESSION_KEY => $learner->id])
+            ->get(route('path.show', $goal))
+            ->assertOk()
+            ->assertSee('Your experience already covers this outcome')
+            ->assertDontSee('All exercises');
     }
 }

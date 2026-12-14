@@ -5,49 +5,55 @@ declare(strict_types=1);
 namespace App\Services\Path;
 
 use App\Data\ProgressSummary;
+use App\Enums\GapStatus;
 use App\Enums\GoalStatus;
 use App\Enums\PathStatus;
+use App\Enums\SkillIntent;
 use App\Enums\StepStatus;
+use App\Models\Goal;
+use App\Models\GoalRequirement;
+use App\Models\Learner;
+use App\Models\LearnerSkill;
 use App\Models\LearningPath;
 use App\Models\LearningStep;
+use Illuminate\Contracts\Database\ConcurrencyErrorDetector;
+use Illuminate\Database\Connection;
+use Illuminate\Support\Collection;
+use Throwable;
 
 /**
- * Tracks step completion and computes progress summaries for a learning path (D6).
+ * Tracks step completion, progress summaries and carried-over evidence for a learning path (D6).
  */
 final class ProgressService
 {
+    /** Tries of the completion transaction when another request holds the SQLite lock. */
+    private const COMPLETE_ATTEMPTS = 5;
+
+    /** Back-off before the next try, multiplied by the try number. */
+    private const BACKOFF_MS = 50;
+
+    private const NEUTRAL_CARRIED_EVIDENCE = 'Covered by your existing skill profile.';
+
+    public function __construct(
+        private readonly ConcurrencyErrorDetector $concurrency,
+    ) {}
+
     /**
      * Marks a step complete idempotently. Completing the last required step
-     * closes both the path and its goal.
+     * closes both the path and its goal. Retries briefly on SQLite lock
+     * contention when not inside a caller-owned transaction.
      */
     public function complete(LearningStep $s): void
     {
-        $s->getConnection()->transaction(function () use ($s): void {
-            $s->refresh();
+        $db = $s->getConnection();
+        $ownsTransaction = $db->transactionLevel() === 0;
 
-            if (self::stepStatus($s->status) === StepStatus::Completed) {
-                return;
-            }
-
-            $s->update([
-                'status' => StepStatus::Completed,
-                'completed_at' => now(),
-            ]);
-
-            $path = $s->path()->firstOrFail();
-            if (! $this->summary($path)->isComplete) {
-                return;
-            }
-
-            if (self::pathStatus($path->status) !== PathStatus::Completed) {
-                $path->update(['status' => PathStatus::Completed]);
-            }
-
-            $goal = $path->goal()->firstOrFail();
-            if (self::goalStatus($goal->status) !== GoalStatus::Completed) {
-                $goal->update(['status' => GoalStatus::Completed]);
-            }
-        });
+        retry(
+            $ownsTransaction ? self::COMPLETE_ATTEMPTS : 1,
+            fn () => $this->completeInTransaction($db, $s, $ownsTransaction),
+            fn (int $attempt): int => self::BACKOFF_MS * $attempt,
+            fn (Throwable $e): bool => $this->concurrency->causedByConcurrencyError($e),
+        );
     }
 
     /**
@@ -56,8 +62,151 @@ final class ProgressService
      */
     public function summary(LearningPath $p): ProgressSummary
     {
-        $steps = $p->steps()->get();
+        return $this->summarizeSteps($p->steps()->get());
+    }
 
+    /**
+     * Completion percentage (0-100) using the same required/optional rules as summary().
+     */
+    public function progressPercent(LearningPath $p): int
+    {
+        $steps = $p->steps()->get();
+        $summary = $this->summarizeSteps($steps);
+
+        if ($summary->isComplete) {
+            return 100;
+        }
+
+        $required = $steps->filter(fn (LearningStep $step): bool => ! (bool) $step->is_optional);
+        if ($required->isNotEmpty()) {
+            $doneRequired = $required
+                ->filter(fn (LearningStep $step): bool => self::stepStatus($step->status) !== StepStatus::Pending)
+                ->count();
+
+            return (int) round(($doneRequired / $required->count()) * 100);
+        }
+
+        if ($steps->isEmpty()) {
+            return 0;
+        }
+
+        return (int) round((count($summary->completedStepIds) / $steps->count()) * 100);
+    }
+
+    /**
+     * Returns carried-over goal requirements paired with prior-experience evidence
+     * (skip_reason, else a Known learner skill note, else neutral fallback text).
+     *
+     * @return list<array{label: string, evidence: string}>
+     */
+    public function carriedEvidence(Goal $goal, Learner $learner): array
+    {
+        $requirements = $goal->requirements()
+            ->with('skill')
+            ->where('gap_status', GapStatus::CarriesOver)
+            ->orderBy('id')
+            ->get();
+
+        if ($requirements->isEmpty()) {
+            return [];
+        }
+
+        $knownSkills = $learner->skills()
+            ->where('intent', SkillIntent::Known)
+            ->whereNotNull('evidence_note')
+            ->get();
+
+        /** @var array<int, string> $evidenceBySkillId */
+        $evidenceBySkillId = [];
+        /** @var array<string, string> $evidenceByCustomName */
+        $evidenceByCustomName = [];
+
+        foreach ($knownSkills as $knownSkill) {
+            /** @var LearnerSkill $knownSkill */
+            $note = trim((string) $knownSkill->evidence_note);
+            if ($note === '') {
+                continue;
+            }
+
+            if ($knownSkill->skill_id !== null) {
+                $evidenceBySkillId[(int) $knownSkill->skill_id] ??= $note;
+            } elseif ($knownSkill->custom_name !== null && trim($knownSkill->custom_name) !== '') {
+                $evidenceByCustomName[mb_strtolower(trim($knownSkill->custom_name))] ??= $note;
+            }
+        }
+
+        $items = [];
+        foreach ($requirements as $requirement) {
+            /** @var GoalRequirement $requirement */
+            $label = $requirement->skill->name ?? $requirement->custom_skill_name ?? $requirement->capability_key;
+            $skipReason = trim((string) $requirement->skip_reason);
+
+            $learnerNote = '';
+            if ($requirement->skill_id !== null) {
+                $learnerNote = $evidenceBySkillId[(int) $requirement->skill_id] ?? '';
+            } elseif ($requirement->custom_skill_name !== null && trim($requirement->custom_skill_name) !== '') {
+                $learnerNote = $evidenceByCustomName[mb_strtolower(trim($requirement->custom_skill_name))] ?? '';
+            }
+
+            $evidence = $skipReason !== ''
+                ? $skipReason
+                : ($learnerNote !== '' ? $learnerNote : self::NEUTRAL_CARRIED_EVIDENCE);
+
+            $items[] = [
+                'label' => $label,
+                'evidence' => $evidence,
+            ];
+        }
+
+        return $items;
+    }
+
+    private function completeInTransaction(Connection $db, LearningStep $s, bool $ownsTransaction): void
+    {
+        try {
+            $db->transaction(function () use ($s): void {
+                $s->refresh();
+
+                if (self::stepStatus($s->status) === StepStatus::Completed) {
+                    return;
+                }
+
+                $s->update([
+                    'status' => StepStatus::Completed,
+                    'completed_at' => now(),
+                ]);
+
+                $path = $s->path()->firstOrFail();
+                if (! $this->summary($path)->isComplete) {
+                    return;
+                }
+
+                if (self::pathStatus($path->status) !== PathStatus::Completed) {
+                    $path->update(['status' => PathStatus::Completed]);
+                }
+
+                $goal = $path->goal()->firstOrFail();
+                if (self::goalStatus($goal->status) !== GoalStatus::Completed) {
+                    $goal->update(['status' => GoalStatus::Completed]);
+                }
+            });
+        } catch (Throwable $e) {
+            if ($ownsTransaction && $db->transactionLevel() === 0) {
+                $pdo = $db->getPdo();
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+            }
+
+            throw $e;
+        }
+    }
+
+    /**
+     * @param  Collection<int, LearningStep>  $steps
+     */
+    private function summarizeSteps(Collection $steps): ProgressSummary
+    {
         $completedStepIds = [];
         $firstPendingStepId = null;
         $remainingMinutes = 0;
