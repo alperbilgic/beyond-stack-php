@@ -297,5 +297,21 @@
                 </ol>
             </x-card>
         @endif
+
+        @if ($historySteps->isNotEmpty())
+            <x-card title="Earlier completed work">
+                <p class="muted">A revision took these outcomes out of this goal. Your completed work is kept here and does not count toward the time left.</p>
+                <ul>
+                    @foreach ($historySteps as $historyStep)
+                        <li class="step step-completed">
+                            <strong>{{ $historyStep->title }}</strong>
+                            <span class="muted">({{ $historyStep->skill_label }})</span>
+                            <x-badge tone="success">Completed</x-badge>
+                            <x-badge tone="muted">{{ \App\Services\Path\PathRevisionService::NO_LONGER_PART }}</x-badge>
+                        </li>
+                    @endforeach
+                </ul>
+            </x-card>
+        @endif
     @endif
 @endsection

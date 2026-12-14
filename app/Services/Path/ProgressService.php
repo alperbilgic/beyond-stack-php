@@ -59,10 +59,37 @@ final class ProgressService
     /**
      * Computes completed step ids, the next actionable step, remaining
      * non-optional minutes, total minutes and whether the path is complete.
+     * A completed step a revision dropped from the goal (a history entry)
+     * keeps its credit but is not part of the path's progress.
      */
     public function summary(LearningPath $p): ProgressSummary
     {
-        return $this->summarizeSteps($p->steps()->get());
+        return $this->summarizeSteps($this->currentSteps($p));
+    }
+
+    /**
+     * The path's steps in order, without the history entries a revision
+     * left for credit (see PathRevisionService::isNoLongerPartOfGoal).
+     *
+     * @return Collection<int, LearningStep>
+     */
+    public function currentSteps(LearningPath $p): Collection
+    {
+        return $p->steps()->get()
+            ->reject(fn (LearningStep $step): bool => PathRevisionService::isNoLongerPartOfGoal($step))
+            ->values();
+    }
+
+    /**
+     * Completed steps a revision dropped from the goal, kept as history.
+     *
+     * @return Collection<int, LearningStep>
+     */
+    public function historySteps(LearningPath $p): Collection
+    {
+        return $p->steps()->get()
+            ->filter(fn (LearningStep $step): bool => PathRevisionService::isNoLongerPartOfGoal($step))
+            ->values();
     }
 
     /**
@@ -70,7 +97,7 @@ final class ProgressService
      */
     public function progressPercent(LearningPath $p): int
     {
-        $steps = $p->steps()->get();
+        $steps = $this->currentSteps($p);
         $summary = $this->summarizeSteps($steps);
 
         if ($summary->isComplete) {

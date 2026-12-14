@@ -410,7 +410,11 @@ class GapPageTest extends TestCase
         $goal = $this->goalFor($learner, self::TASK_API);
 
         $this->post(route('path.build', $goal))->assertRedirect(route('path.show', $goal));
-        $this->post(route('path.build', $goal))->assertRedirect(route('path.show', $goal));
+        $this->assertSame(GoalStatus::Active, $goal->refresh()->status);
+
+        // The goal is Active with a path now, so a repeat press previews changes instead of building.
+        $this->post(route('path.build', $goal))
+            ->assertRedirect(route('revision.preview', ['goal' => $goal, 'source' => 'gap']));
 
         $this->assertSame(1, LearningPath::query()->where('goal_id', $goal->id)->count());
         $this->assertSame(1, $goal->paths()->where('status', PathStatus::Active)->count());

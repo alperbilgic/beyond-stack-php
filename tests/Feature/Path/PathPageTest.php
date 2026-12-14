@@ -21,7 +21,6 @@ use App\Support\CurrentLearner;
 use Database\Seeders\LearnerSeeder;
 use Database\Seeders\SkillCatalogSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Route;
 use Tests\TestCase;
 
 class PathPageTest extends TestCase
@@ -127,25 +126,13 @@ class PathPageTest extends TestCase
             'is_optional' => false,
         ]);
 
-        $this->assertFalse(Route::has('path.retry'));
-
         $this->withSession([CurrentLearner::SESSION_KEY => $learner->id])
             ->get(route('path.show', $goal))
             ->assertOk()
             ->assertSee('Basic path (LLM unavailable)')
-            ->assertSee('You can start this basic path now while the LLM is unavailable.')
-            ->assertDontSee('Retry personalization')
-            ->assertDontSee('retry personalization');
-
-        Route::post('/goals/{goal}/path/retry', fn () => 'retry')->name('path.retry');
-        Route::getRoutes()->refreshNameLookups();
-
-        $this->withSession([CurrentLearner::SESSION_KEY => $learner->id])
-            ->get(route('path.show', $goal))
-            ->assertOk()
-            ->assertSee('Basic path (LLM unavailable)')
-            ->assertSee('Retry personalization')
-            ->assertSee(route('path.retry', $goal));
+            ->assertSee('You can start this basic path now or retry personalization when the LLM is available.')
+            ->assertSee('<form method="POST" action="'.route('path.retry', $goal).'">', false)
+            ->assertSee('Retry personalization</button>', false);
 
         // Once completed, the banner does not tell the learner to "start this basic path now".
         $step->update(['status' => StepStatus::Completed, 'completed_at' => now()]);
