@@ -88,6 +88,8 @@ class Walkthrough7Test extends TestCase
         $this->post(route('steps.complete', $first))->assertRedirect(route('path.show', $goal));
         $completedAt = $first->refresh()->completed_at?->toDateTimeString();
         $this->assertSame(StepStatus::Completed, $first->status);
+        $firstInstructions = $first->instructionList();
+        $this->assertGreaterThanOrEqual(3, count($firstInstructions), 'The basic step has guided instructions.');
 
         // The LLM is back.
         $this->from(route('path.show', $goal))->post(route('llm.outage'))->assertRedirect(route('path.show', $goal));
@@ -116,6 +118,10 @@ class Walkthrough7Test extends TestCase
         $first->refresh();
         $this->assertSame(StepStatus::Completed, $first->status);
         $this->assertSame($completedAt, $first->completed_at?->toDateTimeString());
+        $this->assertSame($firstInstructions, $first->instructionList(), 'The completed step keeps its instructions.');
+        foreach ($path->steps()->where('id', '!=', $first->id)->get() as $step) {
+            $this->assertSame(self::personalizedInstructions($step->outcome_key), $step->instructionList());
+        }
         $this->assertSame(1, $goal->paths()->count());
 
         $this->get(route('path.show', $goal))
@@ -143,9 +149,22 @@ class Walkthrough7Test extends TestCase
                 $step->completion_criterion,
                 $step->goal_requirement_id,
                 (bool) $step->is_optional,
+                self::personalizedInstructions($step->outcome_key),
             );
         }
 
-        return new PersonalizedPathResult($steps, PathGenerationMode::Personalized, null);
+        return FakeLlmClient::steps(...$steps);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function personalizedInstructions(string $outcomeKey): array
+    {
+        return [
+            "Open your project and find where {$outcomeKey} belongs.",
+            'Write the smallest version that meets the completion criterion.',
+            'Run it locally and compare the result with the completion criterion.',
+        ];
     }
 }

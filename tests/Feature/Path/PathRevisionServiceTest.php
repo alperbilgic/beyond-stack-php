@@ -101,6 +101,77 @@ class PathRevisionServiceTest extends TestCase
         $this->assertSame(2, $path->steps()->count());
     }
 
+    public function test_instructions_only_change_is_revised(): void
+    {
+        $path = $this->path(PathGenerationMode::Personalized);
+        $this->step($path, $this->planned(self::LIST), 1, completed: true);
+        $create = $this->step($path, $this->planned(self::CREATE), 2);
+        $instructions = ['Add a store method.', 'Validate the title.', 'Return the task with 201.', 'Send a request without a title.'];
+
+        $changed = $this->planned(self::CREATE, instructions: $instructions);
+        $preview = $this->service()->preview($path, $this->candidate([$this->planned(self::LIST), $changed]));
+
+        $this->assertCount(1, $preview->revised);
+        $this->assertSame($create->id, $preview->revised[0]->stepId);
+        $this->assertSame($instructions, $preview->revised[0]->replacement->instructions);
+        $this->assertSame([], $preview->added);
+        $this->assertSame([], $preview->removedStepIds);
+        $this->assertFalse($preview->isEmpty());
+
+        $this->service()->apply($path, $preview);
+
+        $fresh = LearningStep::findOrFail($create->id);
+        $this->assertSame($instructions, $fresh->instructionList());
+        $this->assertSame($this->planned(self::CREATE)->exercise, $fresh->exercise);
+        $this->assertSame(StepStatus::Pending, $fresh->status);
+        $this->assertTrue($this->service()->preview($path, $this->candidate([$this->planned(self::LIST), $changed]))->isEmpty());
+    }
+
+    public function test_null_and_empty_instructions_are_equal(): void
+    {
+        $path = $this->path(PathGenerationMode::Personalized);
+        $list = $this->step($path, $this->planned(self::LIST, instructions: []), 1);
+        $create = $this->step($path, $this->planned(self::CREATE, instructions: []), 2);
+        DB::table('learning_steps')->where('id', $list->id)->update(['instructions' => null]);
+        $this->assertNull(DB::table('learning_steps')->where('id', $list->id)->value('instructions'));
+
+        $candidate = $this->candidate([$this->planned(self::LIST, instructions: []), $this->planned(self::CREATE, instructions: [])]);
+        $preview = $this->service()->preview($path, $candidate);
+
+        $this->assertSame([], $preview->revised);
+        $this->assertTrue($preview->isEmpty());
+
+        // Blank stored entries normalize away too.
+        LearningStep::findOrFail($create->id)->update(['instructions' => ['  ', '']]);
+        $this->assertTrue($this->service()->preview($path, $candidate)->isEmpty());
+    }
+
+    public function test_completed_step_keeps_exercise_and_instructions(): void
+    {
+        $path = $this->path(PathGenerationMode::Personalized);
+        $stored = ['Define the route.', 'Return two tasks.', 'Check the JSON.'];
+        $list = $this->step($path, $this->planned(self::LIST, instructions: $stored), 1, completed: true);
+        $completedAt = $list->completed_at?->toDateTimeString();
+
+        $candidate = $this->candidate([
+            $this->planned(self::LIST, exercise: 'New wording.', instructions: ['New first.', 'New second.', 'New third.']),
+            $this->planned(self::CREATE),
+        ]);
+        $preview = $this->service()->preview($path, $candidate);
+
+        $this->assertSame([$list->id], $preview->retainedCompletedStepIds);
+        $this->assertSame([], $preview->revised);
+
+        $this->service()->apply($path, $preview);
+
+        $fresh = LearningStep::findOrFail($list->id);
+        $this->assertSame(StepStatus::Completed, $fresh->status);
+        $this->assertSame($completedAt, $fresh->completed_at?->toDateTimeString());
+        $this->assertSame($this->planned(self::LIST)->exercise, $fresh->exercise);
+        $this->assertSame($stored, $fresh->instructionList());
+        $this->assertSame([self::LIST, self::CREATE], $path->steps()->pluck('outcome_key')->all());
+    }
+
     public function test_completed_step_is_retained_not_revised_when_its_text_changes(): void
     {
         $path = $this->path(PathGenerationMode::Personalized);
@@ -532,10 +603,14 @@ class PathRevisionServiceTest extends TestCase
             'sort_order' => $sortOrder,
             'completed_at' => $completed ? Carbon::parse('2026-12-01 10:00:00') : null,
             'is_optional' => $planned->isOptional,
+            'instructions' => $planned->instructions,
         ]);
     }
 
-    private function planned(string $key, ?string $title = null, ?string $exercise = null, int $minutes = 20, ?string $rationale = null): PlannedStep
+    /**
+     * @param  list<string>|null  $instructions  null gives the key's default list
+     */
+    private function planned(string $key, ?string $title = null, ?string $exercise = null, int $minutes = 20, ?string $rationale = null, ?array $instructions = null): PlannedStep
     {
         $texts = [
             self::LIST => ['Build a list endpoint', 'Create GET /tasks in Laravel.', 'A request returns two example tasks as JSON.'],
@@ -552,6 +627,8 @@ class PathRevisionServiceTest extends TestCase
             $minutes,
             $texts[2],
             null,
+            false,
+            $instructions ?? ["Open the {$key} exercise.", 'Build the piece it describes.', 'Check the completion criterion.'],
         );
     }
 

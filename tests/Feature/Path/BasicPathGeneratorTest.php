@@ -114,9 +114,58 @@ class BasicPathGeneratorTest extends TestCase
         ]);
 
         $this->assertSame(
-            'Before building a route, this makes the request and response you will produce visible.',
+            (new CapabilityLibrary)->get('http:request-basics')->exercises['intro']->rationale,
             $result->steps[0]->rationale,
         );
+    }
+
+    public function test_steps_carry_the_template_instructions(): void
+    {
+        $library = new CapabilityLibrary;
+        $port = $this->generate([
+            $this->item('http:request-basics', 'REST API', GapStatus::CarriesOver, evidence: self::DJANGO_EVIDENCE),
+            $this->item('laravel:list-endpoint', 'Laravel', GapStatus::NeedsPractice),
+        ]);
+        $practice = $this->generate([
+            $this->item('http:request-basics', 'REST API', GapStatus::NeedsPractice),
+            $this->item('laravel:list-endpoint', 'Laravel', GapStatus::NeedsPractice),
+        ]);
+
+        $list = $library->get('laravel:list-endpoint');
+        $this->assertSame($list->exercises['port']->instructions, $port->steps[0]->instructions);
+        $this->assertSame($library->get('http:request-basics')->exercises['intro']->instructions, $practice->steps[0]->instructions);
+        $this->assertSame($list->exercises['practice']->instructions, $practice->steps[1]->instructions);
+        foreach ([...$port->steps, ...$practice->steps] as $step) {
+            $this->assertGreaterThanOrEqual(3, count($step->instructions));
+            $this->assertLessThanOrEqual(5, count($step->instructions));
+        }
+    }
+
+    public function test_builder_port_rationale_leads_with_the_target_capability(): void
+    {
+        $result = $this->generate([
+            $this->item('http:request-basics', 'REST API', GapStatus::CarriesOver, evidence: self::DJANGO_EVIDENCE, requirementId: 11),
+            $this->item('laravel:list-endpoint', 'Laravel', GapStatus::NeedsPractice, requirementId: 12),
+        ]);
+
+        $rationale = $result->steps[0]->rationale;
+        $this->assertStringStartsWith('This step unlocks returning JSON from a Laravel route', $rationale);
+        $this->assertStringContainsString('Built REST endpoints with Django', $rationale);
+        $this->assertGreaterThan(strpos($rationale, 'Laravel'), strpos($rationale, 'Built REST endpoints with Django'));
+    }
+
+    public function test_consumer_intro_rationale_puts_the_evidence_after_the_target(): void
+    {
+        $result = $this->generate([
+            $this->item('http:request-basics', 'REST API', GapStatus::NeedsPractice, evidence: 'Consumed REST APIs from the frontend'),
+            $this->item('laravel:list-endpoint', 'Laravel', GapStatus::NeedsPractice),
+        ]);
+
+        $target = (new CapabilityLibrary)->get('http:request-basics')->exercises['intro']->rationale;
+        $rationale = $result->steps[0]->rationale;
+        $this->assertStringStartsWith($target.' ', $rationale);
+        $this->assertStringContainsString('Consumed REST APIs from the frontend', $rationale);
+        $this->assertStringStartsNotWith('Consumed', $rationale);
     }
 
     public function test_excluded_and_carried_items_get_no_steps(): void

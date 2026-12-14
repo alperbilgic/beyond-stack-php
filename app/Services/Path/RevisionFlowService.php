@@ -197,10 +197,13 @@ final class RevisionFlowService
     private function fingerprint(Goal $goal, LearningPath $path, GapReport $report): string
     {
         $steps = $path->steps()->orderBy('id')->get()
-            ->map(fn (LearningStep $s): array => $s->only([
-                'id', 'outcome_key', 'skill_label', 'title', 'exercise', 'rationale', 'estimated_minutes',
-                'completion_criterion', 'is_optional', 'status', 'sort_order', 'goal_requirement_id',
-            ]))
+            ->map(fn (LearningStep $s): array => [
+                ...$s->only([
+                    'id', 'outcome_key', 'skill_label', 'title', 'exercise', 'rationale', 'estimated_minutes',
+                    'completion_criterion', 'is_optional', 'status', 'sort_order', 'goal_requirement_id',
+                ]),
+                'instructions' => $s->instructionList(),
+            ])
             ->all();
 
         return hash('sha256', json_encode([
@@ -230,6 +233,7 @@ final class RevisionFlowService
                 $s->completionCriterion,
                 $report->byKey($s->outcomeKey)?->requirementId,
                 $s->isOptional,
+                $s->instructions,
             ),
             $candidate->steps,
         );

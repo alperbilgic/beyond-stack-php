@@ -16,6 +16,7 @@ use App\Enums\LlmFailureReason;
 use App\Enums\PathGenerationMode;
 use App\Enums\SkillIntent;
 use App\Enums\SkillLevel;
+use App\Services\Path\PlannedStepValidator;
 use stdClass;
 
 final class LlmResponseValidator
@@ -82,7 +83,7 @@ final class LlmResponseValidator
         foreach ($this->list($data['steps']) as $entry) {
             $step = $this->fields($entry, [
                 'outcomeKey', 'skillLabel', 'title', 'exercise', 'rationale', 'estimatedMinutes',
-                'completionCriterion', 'goalRequirementId', 'isOptional',
+                'completionCriterion', 'goalRequirementId', 'isOptional', 'instructions',
             ]);
             $key = $this->text($step['outcomeKey']);
             $minutes = $step['estimatedMinutes'];
@@ -105,6 +106,7 @@ final class LlmResponseValidator
                 $this->text($step['completionCriterion']),
                 $requirementId,
                 $step['isOptional'],
+                $this->instructions($step['instructions']),
             );
         }
 
@@ -137,6 +139,22 @@ final class LlmResponseValidator
         }
 
         return $value;
+    }
+
+    /**
+     * A JSON list of 3–5 nonblank, unnumbered strings, each trimmed of any
+     * Unicode whitespace first (PlannedStep::trimInstruction).
+     *
+     * @return list<string>
+     */
+    private function instructions(mixed $value): array
+    {
+        $instructions = array_map(fn (mixed $entry): string => PlannedStep::trimInstruction($this->text($entry)), $this->list($value));
+        if (! PlannedStepValidator::instructionsAreValid($instructions)) {
+            $this->invalid();
+        }
+
+        return $instructions;
     }
 
     /** @param list<int> $catalogIds */

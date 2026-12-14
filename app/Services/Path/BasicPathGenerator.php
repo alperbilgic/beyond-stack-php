@@ -36,6 +36,9 @@ final class BasicPathGenerator
 
     private const DEFAULT_PORT_EVIDENCE = 'You have built endpoints before';
 
+    /** Introduces the learner's evidence after an intro step's target sentence. */
+    private const INTRO_EVIDENCE_PREFIX = 'Builds on your experience: ';
+
     public function __construct(private readonly CapabilityLibrary $library) {}
 
     public function generate(GapReport $gap, GoalContext $goal, LearnerContext $learner, ?LlmFailureReason $reason): PersonalizedPathResult
@@ -108,9 +111,10 @@ final class BasicPathGenerator
         $evidence = $template->variant === ExerciseVariant::Port ? $this->evidenceClause($carriedBasics, $item) : '';
         $rationale = strtr($template->rationale, ['{evidence}' => $evidence, '{skill}' => $item->skillLabel]);
 
+        // The target leads; the learner's experience follows as a short note.
         $introEvidence = rtrim(trim((string) $item->evidence), '. ');
         if ($template->variant === ExerciseVariant::Intro && $introEvidence !== '') {
-            $rationale = $introEvidence.'. '.$rationale;
+            $rationale .= ' '.self::INTRO_EVIDENCE_PREFIX.$introEvidence.'.';
         }
 
         return new PlannedStep(
@@ -123,12 +127,13 @@ final class BasicPathGenerator
             $template->completionCriterion,
             $item->requirementId,
             $skipped,
+            $template->instructions,
         );
     }
 
     /**
-     * The port rationale starts with {evidence}, so the evidence reads as a
-     * clause: the carried HTTP item's evidence, else the item's own.
+     * The port rationale ends with {evidence} as a short transfer note: the
+     * carried HTTP item's evidence, else the item's own, capitalized.
      */
     private function evidenceClause(?GapItem $carriedBasics, GapItem $item): string
     {

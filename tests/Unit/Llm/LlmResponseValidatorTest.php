@@ -20,6 +20,12 @@ class LlmResponseValidatorTest extends TestCase
 {
     private const CATALOG = [['id' => 42, 'name' => 'Laravel', 'parent_id' => null]];
 
+    private const INSTRUCTIONS = [
+        'Define a GET /tasks route that handles incoming requests.',
+        'Return a JSON response containing two example task items.',
+        'Send a request to GET /tasks locally and verify the JSON body.',
+    ];
+
     public function test_valid_cv_extraction_builds_a_typed_result(): void
     {
         $result = (new LlmResponseValidator)->cvExtraction($this->cvExtraction(), self::CATALOG);
@@ -76,6 +82,80 @@ class LlmResponseValidatorTest extends TestCase
         $response->steps[0]->goalRequirementId = 99;
 
         $this->assertInvalidResponse(fn () => $validator->personalizedPath($response, $this->gap()));
+    }
+
+    public function test_valid_step_keeps_three_instructions(): void
+    {
+        $result = (new LlmResponseValidator)->personalizedPath($this->path(), $this->gap());
+
+        $this->assertSame(self::INSTRUCTIONS, $result->steps[0]->instructions);
+    }
+
+    public function test_valid_step_keeps_five_instructions(): void
+    {
+        $response = $this->path();
+        $five = [...self::INSTRUCTIONS, 'Confirm both example tasks appear in the payload.', 'Commit the route.'];
+        $response->steps[0]->instructions = $five;
+
+        $result = (new LlmResponseValidator)->personalizedPath($response, $this->gap());
+
+        $this->assertSame($five, $result->steps[0]->instructions);
+    }
+
+    public function test_unicode_padding_around_instructions_is_trimmed(): void
+    {
+        $response = $this->path();
+        $response->steps[0]->instructions = ["\u{00A0}Do x\u{00A0}", "\u{3000}Do y\0", "\0\tDo z\u{FEFF}"];
+
+        $result = (new LlmResponseValidator)->personalizedPath($response, $this->gap());
+
+        $this->assertSame(['Do x', 'Do y', 'Do z'], $result->steps[0]->instructions);
+    }
+
+    public function test_path_step_without_instructions_throws_invalid_response(): void
+    {
+        $validator = new LlmResponseValidator;
+        $response = $this->path();
+        unset($response->steps[0]->instructions);
+
+        $this->assertInvalidResponse(fn () => $validator->personalizedPath($response, $this->gap()));
+    }
+
+    #[DataProvider('invalidInstructions')]
+    public function test_path_step_with_invalid_instructions_throws_invalid_response(mixed $instructions): void
+    {
+        $validator = new LlmResponseValidator;
+        $response = $this->path();
+        $response->steps[0]->instructions = $instructions;
+
+        $this->assertInvalidResponse(fn () => $validator->personalizedPath($response, $this->gap()));
+    }
+
+    public static function invalidInstructions(): array
+    {
+        return [
+            'a string' => ['Do x'],
+            'null' => [null],
+            'an object' => [(object) ['a' => 'Do x', 'b' => 'Do y', 'c' => 'Do z']],
+            'integers' => [[1, 2, 3]],
+            'a blank entry' => [['Do x', ' ', 'Do z']],
+            'two entries' => [['Do x', 'Do y']],
+            'six entries' => [['Do a', 'Do b', 'Do c', 'Do d', 'Do e', 'Do f']],
+            'numbered with dots' => [['1. Do x', '2. Do y', '3. Do z']],
+            'numbered with parentheses' => [['1) Do x', '2) Do y', '3) Do z']],
+            'bulleted' => [['- Do x', '* Do y', 'Do z']],
+            'numbered without a space' => [['1.Do x', 'Do y', 'Do z']],
+            'parenthesized number' => [['(1) Do x', 'Do y', 'Do z']],
+            'dashed without a space' => [['-Do x', 'Do y', 'Do z']],
+            'a bullet character' => [['• Do x', 'Do y', 'Do z']],
+            'a bullet character without a space' => [['Do x', '•Do y', 'Do z']],
+            'an en dash bullet' => [['Do x', 'Do y', '– Do z']],
+            'a non-breaking space only' => [['Do x', "\u{00A0}", 'Do z']],
+            'a NUL only' => [['Do x', "\0", 'Do z']],
+            'a NUL before a number' => [["\0".'1. Do x', 'Do y', 'Do z']],
+            'a NUL before a bullet' => [['Do x', "\0- Do y", 'Do z']],
+            'a non-breaking space before a number' => [["\u{00A0}1. Do x", 'Do y', 'Do z']],
+        ];
     }
 
     #[DataProvider('invalidMinutes')]
@@ -175,6 +255,7 @@ class LlmResponseValidatorTest extends TestCase
                 'completionCriterion' => 'A request returns two example tasks as JSON.',
                 'goalRequirementId' => 3,
                 'isOptional' => false,
+                'instructions' => self::INSTRUCTIONS,
             ]],
             'mode' => 'personalized',
             'fallbackReason' => null,
