@@ -88,6 +88,37 @@ class BasicPathGeneratorTest extends TestCase
         $this->assertFalse($result->steps[1]->isOptional);
     }
 
+    public function test_intro_rationale_includes_learner_evidence(): void
+    {
+        $result = $this->generate([
+            $this->item('http:request-basics', 'REST API', GapStatus::NeedsPractice, evidence: 'Consumed REST APIs from the frontend'),
+        ]);
+
+        $this->assertStringContainsString('Consumed REST APIs from the frontend', $result->steps[0]->rationale);
+    }
+
+    public function test_optional_intro_rationale_keeps_evidence_after_skipping_the_question(): void
+    {
+        $result = $this->generate([
+            $this->item('http:request-basics', 'REST API', GapStatus::Uncertain, evidence: 'Read JSON responses in the browser.', answer: 'skipped'),
+        ]);
+
+        $this->assertTrue($result->steps[0]->isOptional);
+        $this->assertStringContainsString('Read JSON responses in the browser.', $result->steps[0]->rationale);
+    }
+
+    public function test_intro_without_learner_evidence_keeps_the_generic_rationale(): void
+    {
+        $result = $this->generate([
+            $this->item('http:request-basics', 'REST API', GapStatus::NeedsPractice),
+        ]);
+
+        $this->assertSame(
+            'Before building a route, this makes the request and response you will produce visible.',
+            $result->steps[0]->rationale,
+        );
+    }
+
     public function test_excluded_and_carried_items_get_no_steps(): void
     {
         $result = $this->generate([

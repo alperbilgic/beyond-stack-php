@@ -98,3 +98,17 @@ Key architectural and product decisions made while building this solution, linke
 - **Agent's role:** A planning agent turned engineering spec §3.5 into the path and step tables and the revision contract.
 - **Commits:** *(recorded in `Decision: D6` commits)*
 - **Looking back:** to fill at the end
+
+### D7. Fit the next exercise to a daily budget and resume after missed days
+
+- **When:** day 1
+- **Area:** Optional extension for exercise pacing and continuity.
+- **Context:** A learner with 20 minutes may need a smaller exercise to make progress toward the same outcome.
+- **Options considered:**
+  - Keep the full exercise as the only option.
+  - Offer an optional daily budget with a smaller increment toward the same outcome.
+- **Choice:** Default to full pace. With a daily budget, offer a focused increment when the next exercise exceeds the time available. After a missed day, keep completed work and highlight the next ready exercise.
+- **Why:** Learners can use the time they have today and continue without a missed-day penalty when they return.
+- **Agent's role:** Logged the extension specified in engineering spec §3.6 ahead of its implementation in the final step, as scheduled in D11.
+- **Commits:** *(recorded in `Decision: D7` commits)*
+- **Looking back:** to fill at the end
