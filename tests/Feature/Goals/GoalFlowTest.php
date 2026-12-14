@@ -1,0 +1,354 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Feature\Goals;
+
+use App\Data\GoalInterpretationResult;
+use App\Enums\GapStatus;
+use App\Enums\GoalType;
+use App\Enums\InterpretationMode;
+use App\Enums\RequirementSource;
+use App\Enums\SkillIntent;
+use App\Models\Goal;
+use App\Models\GoalRequirement;
+use App\Models\Learner;
+use App\Models\Skill;
+use App\Services\Llm\LlmOutageSwitch;
+use App\Support\CurrentLearner;
+use Database\Seeders\SkillCatalogSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Routing\RouteCollection;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Route;
+use Tests\Support\FakeLlmClient;
+use Tests\TestCase;
+
+class GoalFlowTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const LARAVEL_SUGGESTION = 'Build a Laravel API that lists tasks and accepts a new task.';
+
+    private const CONCRETE_GOAL = 'Build a Laravel API that lists tasks';
+
+    private const UNAVAILABLE = 'The AI assistant is unavailable. Your text is kept: write the outcome and choose the skills yourself.';
+
+    private const BASIC_LABEL = 'Basic suggestion (LLM unavailable)';
+
+    private Learner $learner;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->seed(SkillCatalogSeeder::class);
+
+        $this->learner = Learner::factory()->create();
+        $this->withSession([CurrentLearner::SESSION_KEY => $this->learner->id]);
+    }
+
+    public function test_create_page_has_two_actions(): void
+    {
+        $response = $this->get(route('goals.create'))->assertOk();
+        $html = (string) $response->getContent();
+
+        $this->assertMatchesRegularExpression('/class="btn btn-primary">\s*Choose skills I want to learn\s*</', $html);
+        $this->assertMatchesRegularExpression('/class="btn btn-secondary">\s*Describe my goal\s*</', $html);
+
+        $skills = Skill::query()->where('is_catalog', true)->get();
+        $this->assertNotEmpty($skills);
+
+        foreach ($skills as $skill) {
+            $response->assertSee('name="known_skill_ids[]" value="'.$skill->id.'"', false);
+            $response->assertSee('name="target_skill_ids[]" value="'.$skill->id.'"', false);
+        }
+
+        $response->assertSee('I know this');
+        $response->assertSee('I want to learn this');
+    }
+
+    public function test_goal_pages_need_a_selected_learner(): void
+    {
+        $this->flushSession();
+
+        $this->get(route('goals.create'))->assertRedirect(route('learners.index'));
+        $this->post(route('goals.store-description'), ['description' => self::CONCRETE_GOAL])
+            ->assertRedirect(route('learners.index'));
+        $this->assertSame(0, Goal::query()->count());
+    }
+
+    public function test_choose_laravel_then_edit_outcome(): void
+    {
+        $this->withoutGapRoute();
+
+        $response = $this->post(route('goals.store-skills'), ['target_skill_ids' => [4]]);
+
+        $goal = $this->learner->goals()->sole();
+        $response->assertRedirect(route('goals.outcome', $goal));
+
+        $this->get(route('goals.outcome', $goal))
+            ->assertOk()
+            ->assertSee('name="outcome"', false)
+            ->assertSee('>'.self::LARAVEL_SUGGESTION.'</textarea>', false)
+            ->assertSee(self::BASIC_LABEL)
+            ->assertSee('Laravel');
+
+        $this->put(route('goals.outcome.update', $goal), [
+            'outcome' => 'Build a Laravel API that lists my books.',
+            'scope_notes' => 'No frontend.',
+        ])
+            ->assertRedirect(route('goals.outcome', $goal))
+            ->assertSessionHas('status', 'Outcome saved');
+
+        $goal->refresh();
+        $this->assertSame('Build a Laravel API that lists my books.', $goal->agreed_outcome);
+        $this->assertSame('No frontend.', $goal->scope_notes);
+        $this->assertSame([4], $this->targetSkillIds($goal));
+
+        // The text is now the learner's own, so it is no longer a suggestion.
+        $this->get(route('goals.outcome', $goal))->assertDontSee(self::BASIC_LABEL);
+    }
+
+    public function test_saving_the_outcome_continues_to_the_gap_when_it_exists(): void
+    {
+        $this->withGapRoute();
+        $this->post(route('goals.store-skills'), ['target_skill_ids' => [4]]);
+        $goal = $this->learner->goals()->sole();
+
+        $this->put(route('goals.outcome.update', $goal), ['outcome' => 'Build a Laravel API that lists my books.'])
+            ->assertRedirect(route('gap.show', $goal));
+
+        $this->assertSame('Build a Laravel API that lists my books.', $goal->refresh()->agreed_outcome);
+    }
+
+    public function test_known_skills_are_recorded_with_the_targets(): void
+    {
+        $php = Skill::query()->where('name', 'PHP')->firstOrFail();
+
+        $this->post(route('goals.store-skills'), [
+            'target_skill_ids' => [4],
+            'known_skill_ids' => [$php->id],
+        ])->assertSessionHasNoErrors();
+
+        $known = $this->learner->skills()->where('intent', SkillIntent::Known)->sole();
+        $this->assertSame($php->id, $known->skill_id);
+    }
+
+    public function test_concrete_description_skips_outcome_page(): void
+    {
+        $this->withGapRoute();
+
+        $response = $this->post(route('goals.store-description'), ['description' => self::CONCRETE_GOAL]);
+
+        $goal = $this->learner->goals()->sole();
+        $response->assertRedirect(route('gap.show', $goal));
+        $this->assertSame(self::CONCRETE_GOAL, $goal->agreed_outcome);
+    }
+
+    public function test_concrete_description_shows_the_outcome_page_while_the_gap_page_is_missing(): void
+    {
+        $this->withoutGapRoute();
+
+        $response = $this->post(route('goals.store-description'), ['description' => self::CONCRETE_GOAL]);
+
+        $response->assertRedirect(route('goals.outcome', $this->learner->goals()->sole()));
+    }
+
+    public function test_broad_description_goes_to_the_outcome_page(): void
+    {
+        $this->withGapRoute();
+
+        $response = $this->post(route('goals.store-description'), ['description' => 'I want to learn Laravel']);
+
+        $response->assertRedirect(route('goals.outcome', $this->learner->goals()->sole()));
+    }
+
+    public function test_llm_outage_shows_manual_route(): void
+    {
+        config(['llm.enabled' => true]);
+        Http::fake();
+        $this->withSession([LlmOutageSwitch::SESSION_KEY => true]);
+
+        $this->post(route('goals.store-description'), ['description' => 'I want to learn Laravel']);
+        $goal = $this->learner->goals()->sole();
+
+        $response = $this->get(route('goals.outcome', $goal))
+            ->assertOk()
+            ->assertSee(self::UNAVAILABLE)
+            ->assertSee('I want to learn Laravel')
+            ->assertSee(self::BASIC_LABEL)
+            ->assertSee('name="outcome"', false)
+            ->assertSee('name="target_skill_ids[]" value="4" checked', false);
+        $this->assertStringNotContainsString('disabled', (string) $response->getContent());
+        $this->assertStringNotContainsString('readonly', (string) $response->getContent());
+        Http::assertNothingSent();
+    }
+
+    public function test_unrecognized_goal_is_manual_without_a_suggestion_label(): void
+    {
+        $this->post(route('goals.store-description'), ['description' => 'Grow better tomatoes']);
+        $goal = $this->learner->goals()->sole();
+
+        $this->get(route('goals.outcome', $goal))
+            ->assertOk()
+            ->assertSee(self::UNAVAILABLE)
+            ->assertSee('Grow better tomatoes')
+            ->assertDontSee(self::BASIC_LABEL)
+            ->assertSee('name="target_skill_ids[]" value="4"', false);
+    }
+
+    public function test_manual_route_saves_the_picked_skills(): void
+    {
+        $sql = Skill::query()->where('name', 'SQL')->firstOrFail();
+        $php = Skill::query()->where('name', 'PHP')->firstOrFail();
+        $this->post(route('goals.store-description'), ['description' => 'I want to learn Laravel']);
+        $goal = $this->learner->goals()->sole();
+        $outcomeRow = GoalRequirement::factory()->create([
+            'goal_id' => $goal->id,
+            'skill_id' => $php->id,
+            'capability_key' => 'laravel:list-endpoint',
+            'source' => RequirementSource::Outcome,
+        ]);
+
+        $this->put(route('goals.outcome.update', $goal), [
+            'outcome' => 'Store tasks and list them.',
+            'choose_skills' => '1',
+            'target_skill_ids' => [$sql->id],
+        ])->assertSessionHasNoErrors();
+
+        $this->assertSame([$sql->id], $this->targetSkillIds($goal));
+        $added = $goal->requirements()->where('skill_id', $sql->id)->sole();
+        $this->assertSame('skill:sql', $added->capability_key);
+        $this->assertSame(GapStatus::NeedsPractice, $added->gap_status);
+        $this->assertModelExists($outcomeRow);
+
+        // Unticking every skill removes the targets and nothing else.
+        $this->put(route('goals.outcome.update', $goal), [
+            'outcome' => 'Store tasks and list them.',
+            'choose_skills' => '1',
+        ])->assertSessionHasNoErrors();
+
+        $this->assertSame([], $this->targetSkillIds($goal));
+        $this->assertModelExists($outcomeRow);
+    }
+
+    public function test_llm_interpretation_shows_no_fallback_notice_even_without_an_outcome(): void
+    {
+        FakeLlmClient::bind()->willInterpret(new GoalInterpretationResult(
+            rawGoal: 'Get better at backend work',
+            suggestedOutcome: null,
+            goalType: GoalType::Stack,
+            targetSkillIds: [4],
+            isConcrete: false,
+            scopeNotes: null,
+            mode: InterpretationMode::Llm,
+            fallbackReason: null,
+        ));
+
+        $this->post(route('goals.store-description'), ['description' => 'Get better at backend work']);
+        $goal = $this->learner->goals()->sole();
+        $this->assertNull($goal->agreed_outcome);
+
+        $this->get(route('goals.outcome', $goal))
+            ->assertOk()
+            ->assertSee('Get better at backend work')
+            ->assertSee('></textarea>', false)
+            ->assertSee('Laravel')
+            ->assertDontSee(self::UNAVAILABLE)
+            ->assertDontSee(self::BASIC_LABEL);
+    }
+
+    public function test_reopen_goal_shows_original_and_outcome(): void
+    {
+        $this->post(route('goals.store-description'), ['description' => 'I want to learn Laravel']);
+        $goal = $this->learner->goals()->sole();
+        $this->put(route('goals.outcome.update', $goal), [
+            'outcome' => 'Ship a small booking API in Laravel.',
+            'scope_notes' => 'Authentication comes later.',
+        ]);
+
+        $this->flushSession();
+        $this->withSession([CurrentLearner::SESSION_KEY => $this->learner->id]);
+
+        $this->get(route('goals.outcome', $goal))
+            ->assertOk()
+            ->assertSee('I want to learn Laravel')
+            ->assertSee('Ship a small booking API in Laravel.')
+            ->assertSee('Authentication comes later.');
+    }
+
+    public function test_other_learners_goal_is_404(): void
+    {
+        $other = Learner::factory()->create();
+        $goal = Goal::factory()->create(['learner_id' => $other->id, 'agreed_outcome' => 'Private outcome']);
+
+        $this->get(route('goals.outcome', $goal))->assertNotFound();
+        $this->put(route('goals.outcome.update', $goal), ['outcome' => 'Taken over'])->assertNotFound();
+        $this->put(route('goals.outcome.update', $goal), ['outcome' => ''])->assertNotFound();
+        $this->get('/goals/99999999999999999999/outcome')->assertNotFound();
+
+        $this->assertSame('Private outcome', $goal->refresh()->agreed_outcome);
+    }
+
+    public function test_empty_inputs_fail_validation(): void
+    {
+        $this->post(route('goals.store-skills'), [])->assertSessionHasErrors('target_skill_ids');
+        $this->post(route('goals.store-skills'), ['known_skill_ids' => [4]])->assertSessionHasErrors('target_skill_ids');
+        $this->post(route('goals.store-skills'), ['target_skill_ids' => [999999]])->assertSessionHasErrors('target_skill_ids.0');
+        $this->post(route('goals.store-description'), ['description' => '   '])->assertSessionHasErrors('description');
+
+        $this->assertSame(0, Goal::query()->count());
+        $this->assertSame(0, $this->learner->skills()->count());
+
+        $goal = Goal::factory()->create(['learner_id' => $this->learner->id, 'agreed_outcome' => 'Kept']);
+
+        $this->put(route('goals.outcome.update', $goal), ['outcome' => ''])->assertSessionHasErrors('outcome');
+        $this->put(route('goals.outcome.update', $goal), ['outcome' => str_repeat('a', 501)])
+            ->assertSessionHasErrors('outcome');
+        $this->assertSame('Kept', $goal->refresh()->agreed_outcome);
+
+        $this->put(route('goals.outcome.update', $goal), ['outcome' => str_repeat('a', 500)])
+            ->assertSessionHasNoErrors();
+    }
+
+    /**
+     * @return list<int>
+     */
+    private function targetSkillIds(Goal $goal): array
+    {
+        return $goal->requirements()
+            ->where('source', RequirementSource::Target)
+            ->orderBy('skill_id')
+            ->pluck('skill_id')
+            ->map(static fn (mixed $id): int => (int) $id)
+            ->values()
+            ->all();
+    }
+
+    /**
+     * gap.show belongs to GAP Task 3; a stand-in covers it until then.
+     */
+    private function withGapRoute(): void
+    {
+        if (Route::has('gap.show')) {
+            return;
+        }
+
+        Route::get('/goals/{goal}/gap', static fn (): string => 'gap')->name('gap.show');
+        Route::getRoutes()->refreshNameLookups();
+    }
+
+    private function withoutGapRoute(): void
+    {
+        $routes = new RouteCollection;
+
+        foreach (Route::getRoutes()->getRoutes() as $route) {
+            if ($route->getName() !== 'gap.show') {
+                $routes->add($route);
+            }
+        }
+
+        Route::setRoutes($routes);
+    }
+}
