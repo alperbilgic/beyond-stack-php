@@ -35,8 +35,8 @@ final class CurrentLearner
         return $this->get() ?? throw new NoLearnerSelectedException;
     }
 
-    public function set(Learner $learner): void
+    public function set(Learner $l): void
     {
-        session()->put(self::SESSION_KEY, $learner->getKey());
+        session()->put(self::SESSION_KEY, $l->getKey());
     }
 }

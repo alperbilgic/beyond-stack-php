@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature\Shell;
 
 use App\Models\Learner;
+use App\Services\Llm\LlmOutageSwitch;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -33,12 +34,41 @@ class LlmOutageToggleTest extends TestCase
         $this->get(route('learners.index'))->assertOk()->assertSee('LLM: on');
     }
 
-    public function test_toggle_works_without_selected_learner(): void
+    public function test_toggle_without_selected_learner_redirects_and_keeps_state(): void
     {
+        $this->get(route('learners.index'))
+            ->assertOk()
+            ->assertSee('LLM: off')
+            ->assertDontSee('Simulate outage');
+
         $this->from(route('learners.index'))
             ->post(route('llm.outage'))
-            ->assertRedirect(route('learners.index'));
+            ->assertRedirect(route('learners.index'))
+            ->assertSessionMissing(LlmOutageSwitch::SESSION_KEY);
 
-        $this->get(route('learners.index'))->assertSee('LLM: simulated outage');
+        $this->get(route('learners.index'))
+            ->assertSee('LLM: off')
+            ->assertDontSee('LLM: simulated outage');
+    }
+
+    public function test_configured_outage_is_fixed_and_toggle_keeps_it_on(): void
+    {
+        config(['llm.force_failure' => true]);
+        $learner = Learner::factory()->create(['display_name' => 'Forced Learner']);
+        $this->post(route('learners.switch', $learner));
+
+        $this->get('/')
+            ->assertOk()
+            ->assertSee('LLM: simulated outage')
+            ->assertSee('Set by configuration')
+            ->assertDontSee('Simulate outage')
+            ->assertDontSee('End simulated outage');
+
+        $this->post(route('llm.outage'))
+            ->assertRedirect()
+            ->assertSessionHas('status', 'The simulated LLM outage is set by configuration and stays on.')
+            ->assertSessionMissing(LlmOutageSwitch::SESSION_KEY);
+
+        $this->get('/')->assertOk()->assertSee('LLM: simulated outage');
     }
 }

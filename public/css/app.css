@@ -155,6 +155,19 @@ button {
     align-items: center;
     gap: 0.5rem 1rem;
     margin-left: auto;
+    min-width: 0;
+}
+
+/*
+ * A display name of up to 100 characters can have no spaces. break-word does
+ * not lower an item's min-content width, so flex items and table cells would
+ * still grow past a 360 px viewport; anywhere does.
+ */
+.current-learner,
+.table td,
+.btn {
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 /* Card */

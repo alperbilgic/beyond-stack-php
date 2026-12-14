@@ -10,4 +10,5 @@ Route::get('/learners', [LearnerController::class, 'index'])->name('learners.ind
 Route::post('/learners', [LearnerController::class, 'store'])->name('learners.store');
 Route::post('/learners/{learner}/switch', [LearnerController::class, 'switch'])->name('learners.switch');
 
-Route::post('/llm/outage', LlmOutageController::class)->name('llm.outage');
+// Not a learners.* route, so it needs a selected learner like every other route.
+Route::post('/llm/outage', LlmOutageController::class)->middleware('learner')->name('llm.outage');

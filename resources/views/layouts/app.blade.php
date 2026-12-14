@@ -4,6 +4,7 @@
     $shellLearner = $currentLearner->get();
     $shellGoal = $shellLearner?->currentGoal();
     $llmForced = $llmOutage->isForced();
+    $llmConfigForced = (bool) config('llm.force_failure');
     $llmEnabled = (bool) config('llm.enabled');
     [$llmLabel, $llmTone] = match (true) {
         $llmForced => ['LLM: simulated outage', 'warning'],
@@ -60,13 +61,19 @@
                     @endif
                 </span>
 
-                <form class="form-inline" method="POST" action="{{ route('llm.outage') }}">
-                    @csrf
+                <div class="form-inline">
                     <x-badge :tone="$llmTone">{{ $llmLabel }}</x-badge>
-                    <button type="submit" class="btn btn-secondary btn-small">
-                        {{ session(\App\Services\Llm\LlmOutageSwitch::SESSION_KEY) ? 'End simulated outage' : 'Simulate outage' }}
-                    </button>
-                </form>
+                    @if ($llmConfigForced)
+                        <span class="muted">Set by configuration</span>
+                    @elseif ($shellLearner !== null)
+                        <form method="POST" action="{{ route('llm.outage') }}">
+                            @csrf
+                            <button type="submit" class="btn btn-secondary btn-small">
+                                {{ session(\App\Services\Llm\LlmOutageSwitch::SESSION_KEY) ? 'End simulated outage' : 'Simulate outage' }}
+                            </button>
+                        </form>
+                    @endif
+                </div>
             </div>
         </div>
     </header>

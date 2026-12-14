@@ -5,13 +5,16 @@ declare(strict_types=1);
 namespace Tests\Feature\Shell;
 
 use App\Enums\GoalStatus;
+use App\Enums\PathStatus;
 use App\Enums\StepStatus;
 use App\Models\Goal;
 use App\Models\Learner;
 use App\Models\LearnerSkill;
 use App\Models\LearningPath;
 use App\Models\LearningStep;
+use App\Support\CurrentLearner;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Tests\TestCase;
 
@@ -99,6 +102,69 @@ class LearnerSwitchTest extends TestCase
             ->assertSee('Port a list endpoint')
             ->assertDontSee('Finished intro')
             ->assertDontSee('Import a CV');
+    }
+
+    public function test_dashboard_keeps_completed_path_and_its_link(): void
+    {
+        Route::get('/goals/{goal}/path', fn () => 'path')->name('path.show');
+        Route::getRoutes()->refreshNameLookups();
+
+        $learner = Learner::factory()->create(['display_name' => 'Finisher']);
+        $goal = Goal::factory()->for($learner)->create([
+            'agreed_outcome' => 'Build a task list API.',
+            'status' => GoalStatus::Completed,
+        ]);
+        $path = LearningPath::factory()->for($goal)->create(['status' => PathStatus::Completed]);
+        LearningStep::factory()->for($path, 'path')->create([
+            'title' => 'Last exercise',
+            'status' => StepStatus::Completed,
+            'sort_order' => 1,
+        ]);
+
+        $this->post(route('learners.switch', $learner));
+
+        $this->get('/')
+            ->assertOk()
+            ->assertSee('Path completed')
+            ->assertSee('Every exercise in your path is done.')
+            ->assertSee(route('path.show', $goal))
+            ->assertSee('Open path')
+            ->assertDontSee('No path yet');
+    }
+
+    public function test_current_learner_set_accepts_contract_parameter_name(): void
+    {
+        $learner = Learner::factory()->create();
+
+        app(CurrentLearner::class)->set(l: $learner);
+
+        $this->assertSame($learner->id, session(CurrentLearner::SESSION_KEY));
+    }
+
+    public function test_create_learner_retries_when_slug_is_taken_concurrently(): void
+    {
+        $raced = false;
+        Learner::creating(function (Learner $learner) use (&$raced): void {
+            if ($raced) {
+                return;
+            }
+            $raced = true;
+            // Another request inserts the same free slug between our check and our insert.
+            DB::table('learners')->insert([
+                'slug' => $learner->slug,
+                'display_name' => 'Race Learner',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        });
+
+        $this->post(route('learners.store'), ['display_name' => 'Race Learner'])
+            ->assertRedirect(route('home'));
+
+        $created = Learner::query()->latest('id')->firstOrFail();
+        $this->assertSame('race-learner-2', $created->slug);
+        $this->assertSame($created->id, session(CurrentLearner::SESSION_KEY));
+        $this->assertSame(2, Learner::query()->where('display_name', 'Race Learner')->count());
     }
 
     public function test_switching_to_unknown_learner_gives_404(): void

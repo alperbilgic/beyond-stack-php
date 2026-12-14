@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Enums\PathStatus;
 use App\Enums\StepStatus;
 use App\Support\CurrentLearner;
 use Illuminate\View\View;
@@ -17,7 +18,9 @@ final class HomeController extends Controller
     {
         $learner = $currentLearner->require();
         $goal = $learner->currentGoal();
-        $path = $goal?->activePath();
+        // A finished path is saved as completed (PATH Task 2) and stays on the dashboard.
+        $path = $goal?->activePath()
+            ?? $goal?->paths()->where('status', PathStatus::Completed)->latest('id')->first();
         $nextStep = $path?->steps()->where('status', StepStatus::Pending)->first();
 
         return view('home', [

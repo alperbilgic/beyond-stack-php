@@ -43,6 +43,9 @@
                     <p class="muted">{{ $nextStep->estimated_minutes }} minutes · {{ $nextStep->skill_label }}</p>
                 </div>
             @elseif ($path !== null)
+                @if ($path->status === \App\Enums\PathStatus::Completed)
+                    <p><x-badge tone="success">Path completed</x-badge></p>
+                @endif
                 <p>Every exercise in your path is done.</p>
             @else
                 <p>No path yet. Your path appears here once your goal is set.</p>
