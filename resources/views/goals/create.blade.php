@@ -173,7 +173,14 @@
                 buttons.forEach((other) => other.setAttribute('aria-pressed', String(other === button)));
                 applyFilter();
             }));
-            picker.addEventListener('change', updateCounts);
+            picker.addEventListener('change', (event) => {
+                updateCounts();
+
+                // The To learn view lists the checked boxes, so it follows each change to them.
+                if (event.target.name === 'target_skill_ids[]') {
+                    applyFilter();
+                }
+            });
 
             // The browser may restore the search text and the boxes when the learner comes back.
             window.addEventListener('pageshow', () => {
