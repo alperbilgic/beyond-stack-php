@@ -26,6 +26,7 @@ class SkillProposal extends Model
         'status',
         'resolved_skill_id',
         'reviewer_reason',
+        'review_version',
     ];
 
     /**
@@ -36,6 +37,7 @@ class SkillProposal extends Model
         return [
             'intent' => SkillIntent::class,
             'status' => ProposalStatus::class,
+            'review_version' => 'integer',
         ];
     }
 
