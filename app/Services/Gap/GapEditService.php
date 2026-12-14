@@ -62,20 +62,22 @@ final class GapEditService
 
     public function addTarget(Goal $g, Skill $s): GapReport
     {
-        $capability = $this->capabilityForSkill($s);
-
-        return $g->getConnection()->transaction(function () use ($g, $s, $capability): GapReport {
-            $requirement = $g->requirements()->orderBy('id')->firstOrCreate(
-                ['capability_key' => $capability->key],
-                [
-                    'skill_id' => $s->id,
-                    'source' => RequirementSource::Added,
-                    'required_level' => $capability->requiredLevel,
-                    'reason' => $capability->reason,
-                    'gap_status' => GapStatus::NeedsPractice,
-                    'is_essential' => $capability->essential,
-                ],
-            );
+        return $g->getConnection()->transaction(function () use ($g, $s): GapReport {
+            $requirement = $g->requirements()->where('skill_id', $s->id)->orderBy('id')->first();
+            if ($requirement === null) {
+                $capability = $this->capabilityForSkill($s);
+                $requirement = $g->requirements()->orderBy('id')->firstOrCreate(
+                    ['capability_key' => $capability->key],
+                    [
+                        'skill_id' => $s->id,
+                        'source' => RequirementSource::Added,
+                        'required_level' => $capability->requiredLevel,
+                        'reason' => $capability->reason,
+                        'gap_status' => GapStatus::NeedsPractice,
+                        'is_essential' => $capability->essential,
+                    ],
+                );
+            }
             if ($requirement->getRawOriginal('source') === RequirementSource::Outcome->value) {
                 $requirement->update(['source' => RequirementSource::Added]);
             }

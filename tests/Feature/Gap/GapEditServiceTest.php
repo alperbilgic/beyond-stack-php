@@ -155,6 +155,23 @@ class GapEditServiceTest extends TestCase
         $this->assertSame(1, $goal->requirements()->where('capability_key', $key)->count());
     }
 
+    public function test_add_target_reuses_the_existing_selected_skill_requirement(): void
+    {
+        $goal = $this->goal(self::TASK_API);
+        $skill = $this->skill('Automation Testing');
+        $key = app(CapabilityLibrary::class)->genericFor($skill->name)->key;
+        $target = GoalRequirement::factory()->for($goal)->for($skill)->create([
+            'capability_key' => $key,
+            'source' => RequirementSource::Target,
+        ]);
+
+        $report = app(GapEditService::class)->addTarget($goal, $skill);
+
+        $this->assertSame(1, $goal->requirements()->where('skill_id', $skill->id)->count());
+        $this->assertSame($target->id, $this->item($report, $key)->requirementId);
+        $this->assertSame(RequirementSource::Target, $target->refresh()->source);
+    }
+
     public function test_add_target_keeps_an_existing_outcome_requirement_after_narrowing(): void
     {
         $goal = $this->goal('Write automated testing for the console script.');
