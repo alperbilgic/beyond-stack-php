@@ -4,9 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
-use App\Enums\SkillIntent;
-use App\Enums\SkillLevel;
 use App\Http\Requests\LearnerSkillRequest;
+use App\Models\LearnerSkill;
 use App\Models\Skill;
 use App\Services\Profile\ProfileService;
 use App\Support\CurrentLearner;
@@ -36,38 +35,40 @@ final class ProfileController extends Controller
 
     public function store(LearnerSkillRequest $request): RedirectResponse
     {
-        $learner = $this->currentLearner->require();
         $skill = Skill::query()->findOrFail($request->integer('skill_id'));
-        $intent = SkillIntent::from($request->string('intent')->toString());
-        $evidence = $request->validated('evidence_note')
-            // Adding a skill that is already listed must not erase its evidence.
-            ?? $learner->skills()->where('skill_id', $skill->id)->where('intent', $intent->value)->value('evidence_note');
 
-        $this->profiles->setSkill(
-            $learner,
+        $this->profiles->addSkill(
+            $this->currentLearner->require(),
             $skill,
-            $intent,
-            SkillLevel::from($request->string('level')->toString()),
-            $evidence === null ? null : (string) $evidence,
+            $request->intent(),
+            $request->level(),
+            $request->evidence(),
         );
 
         return redirect()->route('profile.show')->with('status', "Saved {$skill->name}.");
     }
 
-    public function update(LearnerSkillRequest $request): RedirectResponse
+    public function update(LearnerSkillRequest $request, LearnerSkill $learnerSkill): RedirectResponse
     {
-        $learnerSkill = $request->learnerSkill();
-        // validated() holds only the fields sent, so an absent evidence note is kept.
-        $learnerSkill->update($request->validated());
+        $this->profiles->updateSkill(
+            $learnerSkill,
+            $request->intent(),
+            $request->level(),
+            // An absent evidence field leaves the note as it is; an empty one clears it.
+            $request->has('evidence_note') ? $request->evidence() : $learnerSkill->evidence_note,
+        );
 
         return redirect()->route('profile.show')->with('status', "Updated {$learnerSkill->label()}.");
     }
 
-    public function destroy(int $learnerSkill): RedirectResponse
+    public function destroy(LearnerSkill $learnerSkill): RedirectResponse
     {
-        $skill = $this->currentLearner->require()->skills()->findOrFail($learnerSkill);
-        $label = $skill->label();
-        $this->profiles->removeSkill($skill);
+        // The route binding is scoped already. This holds with cached routes too,
+        // where Route::bind is not registered and the binding would be global.
+        abort_unless($learnerSkill->learner_id === $this->currentLearner->require()->id, 404);
+
+        $label = $learnerSkill->label();
+        $this->profiles->removeSkill($learnerSkill);
 
         return redirect()->route('profile.show')->with('status', "Removed {$label}.");
     }

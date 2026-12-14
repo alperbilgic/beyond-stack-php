@@ -60,16 +60,16 @@ class CvImportFlowTest extends TestCase
             ->assertSee('value="REST API"', false)
             ->assertSee('value="SQL"', false)
             ->assertSee('Skills were matched without the AI assistant.')
-            ->assertSee('Built REST APIs with Django and SQL for four years.')
+            ->assertSee('Django: built with it, according to the CV')
             ->assertSee('name="experience_summary"', false)
             ->assertSee('Remove')
             ->assertSee('Add a skill')
             ->assertSee('Continue to goals')
             ->assertSee('Save corrections')
             ->assertDontSee('not in catalog');
-        $this->assertMatchesRegularExpression(
-            '/name="skills\[0\]\[level\]".*?value="work_independently"\s+selected/s',
-            (string) $response->getContent(),
+        $this->assertSame(
+            ['Django' => 'work_independently', 'REST API' => 'work_independently', 'SQL' => 'work_independently'],
+            collect($this->draftForm()['skills'])->pluck('level', 'name')->sortKeys()->all(),
         );
     }
 
@@ -126,9 +126,118 @@ class CvImportFlowTest extends TestCase
 
         $this->assertEqualsCanonicalizing(['Flask', 'REST API', 'PHP'], $this->savedLevels()->keys()->all());
         $this->assertSame(SkillLevel::Unknown, $this->savedLevels()['PHP']);
-        $this->assertSame(self::CV, $this->learner->refresh()->experience_summary);
+        // Flask is a different skill: Django's suggestion and evidence are not carried over.
+        $flask = $this->learner->skills()->where('skill_id', $this->skill('Flask')->id)->sole();
+        $this->assertSame(SkillLevel::Unknown, $flask->level);
+        $this->assertNull($flask->evidence_note);
+        $this->assertSame(SkillLevel::WorkIndependently, $this->savedLevels()['REST API']);
         $this->assertNull(session('cv_draft'));
         $this->get(route('profile.draft'))->assertRedirect(route('profile.import'));
+    }
+
+    public function test_a_replaced_match_saves_the_level_the_learner_chose(): void
+    {
+        $this->post(route('profile.import.store'), ['cv_text' => self::CV]);
+        $form = $this->draftForm();
+        $form['skills'] = $this->edit($form['skills'], 'Django', ['name' => 'Flask', 'level' => 'follow_example']);
+
+        $this->post(route('profile.draft.confirm'), $form)->assertRedirect();
+
+        $flask = $this->learner->skills()->where('skill_id', $this->skill('Flask')->id)->sole();
+        $this->assertSame(SkillLevel::FollowExample, $flask->level);
+        $this->assertNull($flask->evidence_note);
+    }
+
+    public function test_saving_a_replaced_match_unrates_it_and_it_can_then_be_rated(): void
+    {
+        $this->post(route('profile.import.store'), ['cv_text' => self::CV]);
+        $form = $this->draftForm();
+        $form['skills'] = $this->edit($form['skills'], 'Django', ['name' => 'Flask']);
+        $this->put(route('profile.draft.update'), $form);
+
+        $saved = $this->draftForm();
+        $this->assertSame('unknown', collect($saved['skills'])->pluck('level', 'name')['Flask']);
+        $saved['skills'] = $this->edit($saved['skills'], 'Flask', ['level' => 'work_independently']);
+        $this->post(route('profile.draft.confirm'), $saved);
+
+        $this->assertSame(SkillLevel::WorkIndependently, $this->savedLevels()['Flask']);
+    }
+
+    public function test_the_pasted_cv_is_not_retained_after_confirm(): void
+    {
+        $inputs = [
+            'one sentence' => ['Built SENTINELTOOL services with Django and SQL for four years.'],
+            'short lines' => ['Built Django', 'Used SQL'],
+            'several sentences' => [
+                'Built REST APIs with Django for a tracker.',
+                'Designed SQL queries for the reporting screens.',
+                'Maintained Docker images for the whole team.',
+            ],
+        ];
+
+        foreach ($inputs as $case => $lines) {
+            $this->post(route('profile.import.store'), ['cv_text' => implode("\n", $lines)]);
+            $this->post(route('profile.draft.confirm'), $this->draftForm())->assertRedirect();
+
+            $kept = $this->learner->refresh()->experience_summary."\n"
+                .$this->learner->skills()->pluck('evidence_note')->implode("\n");
+            $copied = array_filter($lines, static fn (string $line): bool => str_contains($kept, rtrim($line, '.')));
+            $this->assertLessThan(count($lines), count($copied), $case);
+            $this->assertStringContainsString('according to the CV', $kept, $case);
+            $session = serialize(session()->all());
+            foreach ($lines as $line) {
+                $this->assertStringNotContainsString($line, $session, $case);
+            }
+            $this->learner->skills()->delete();
+            $this->learner->update(['experience_summary' => null]);
+        }
+    }
+
+    public function test_an_invalid_stale_form_flashes_nothing(): void
+    {
+        $this->post(route('profile.import.store'), ['cv_text' => self::CV]);
+        $stale = $this->draftForm();
+        $stale['experience_summary'] = 'PRIVATE NOTES OF THE FIRST LEARNER';
+        $stale['skills'][0]['level'] = 'bogus';
+        $other = Learner::factory()->create();
+        $this->select($other);
+
+        // The other learner has no draft yet.
+        $this->put(route('profile.draft.update'), $stale)->assertRedirect(route('profile.import'));
+        $this->assertNull(session('_old_input'));
+
+        // The other learner has a newer draft of their own.
+        $this->post(route('profile.import.store'), ['cv_text' => 'Built Docker images.']);
+        foreach (['profile.draft.update' => 'put', 'profile.draft.confirm' => 'post'] as $route => $method) {
+            $this->{$method}(route($route), $stale)->assertRedirect(route('profile.draft'))->assertSessionHasNoErrors();
+            $this->assertNull(session('_old_input'), $route);
+        }
+        $this->get(route('profile.draft'))->assertDontSee('PRIVATE NOTES OF THE FIRST LEARNER');
+    }
+
+    public function test_old_input_is_reused_only_for_the_same_draft_version(): void
+    {
+        $this->post(route('profile.import.store'), ['cv_text' => self::CV]);
+        $form = $this->draftForm();
+        $form['experience_summary'] = 'Typed before the error.';
+        $form['skills'][0]['level'] = 'bogus';
+
+        $this->put(route('profile.draft.update'), $form)->assertRedirect(route('profile.draft'));
+        $this->get(route('profile.draft'))->assertSee('Typed before the error.');
+
+        $this->withSession(['_old_input' => ['draft_token' => 'another-version', 'experience_summary' => 'LEAKED NOTES']])
+            ->get(route('profile.draft'))
+            ->assertDontSee('LEAKED NOTES');
+    }
+
+    public function test_an_upload_php_rejected_as_too_large_shows_recovery(): void
+    {
+        $rejected = new UploadedFile(base_path('tests/Fixtures/cv-text.pdf'), 'cv.pdf', 'application/pdf', UPLOAD_ERR_INI_SIZE, true);
+
+        $this->followingRedirects()->post(route('profile.import.store'), ['cv_file' => $rejected])
+            ->assertOk()
+            ->assertSee('Enter skills manually')
+            ->assertSee('Use a PDF of 5 MB or less.');
     }
 
     public function test_continue_redirects_to_goals_when_that_route_exists(): void
@@ -216,6 +325,7 @@ class CvImportFlowTest extends TestCase
     {
         Storage::fake('local');
         $inputs = [
+            'empty PDF upload' => ['cv_file' => UploadedFile::fake()->createWithContent('cv.pdf', '')],
             'non-PDF upload' => ['cv_file' => UploadedFile::fake()->create('cv.txt', 4, 'text/plain')],
             'text renamed to pdf' => ['cv_file' => UploadedFile::fake()->createWithContent('cv.pdf', self::CV)],
             'empty paste' => ['cv_text' => '   '],

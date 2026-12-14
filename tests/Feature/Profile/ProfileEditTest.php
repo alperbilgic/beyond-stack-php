@@ -12,7 +12,9 @@ use App\Models\Skill;
 use App\Support\CurrentLearner;
 use Database\Seeders\LearnerSeeder;
 use Database\Seeders\SkillCatalogSeeder;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Route;
 use Tests\TestCase;
 
 class ProfileEditTest extends TestCase
@@ -139,6 +141,30 @@ class ProfileEditTest extends TestCase
         $this->assertModelExists($theirs);
         $this->assertSame($theirs->level, $theirs->fresh()?->level);
         $this->get(route('profile.show'))->assertDontSee(route('profile.skills.update', $theirs));
+    }
+
+    public function test_the_skill_route_binding_is_scoped_to_the_current_learner(): void
+    {
+        $mine = $this->learnerSkill($this->learner, 'PHP');
+        $theirs = $this->learnerSkill(Learner::factory()->create(), 'PHP');
+        session()->put(CurrentLearner::SESSION_KEY, $this->learner->id);
+        $binding = Route::getBindingCallback('learnerSkill');
+
+        $this->assertNotNull($binding);
+        $this->assertTrue($mine->is($binding((string) $mine->id)));
+        $this->expectException(ModelNotFoundException::class);
+        $binding((string) $theirs->id);
+    }
+
+    public function test_another_learners_skill_stays_404_without_the_scoped_binding(): void
+    {
+        $theirs = $this->learnerSkill(Learner::factory()->create(), 'PHP');
+        // Cached routes do not register Route::bind, which leaves a global lookup.
+        Route::bind('learnerSkill', static fn (string $value): LearnerSkill => LearnerSkill::query()->findOrFail((int) $value));
+
+        $this->put(route('profile.skills.update', $theirs), [])->assertNotFound();
+        $this->delete(route('profile.skills.destroy', $theirs))->assertNotFound();
+        $this->assertModelExists($theirs);
     }
 
     private function select(Learner $learner): void

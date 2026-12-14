@@ -14,8 +14,14 @@
 @endpush
 
 @section('content')
+    @php
+        // Old input belongs to one draft version; a newer draft must not show it.
+        $reuse = old('draft_token') === $token;
+        $prior = static fn (string $key, mixed $default = null): mixed => $reuse ? old($key, $default) : $default;
+    @endphp
+
     <h1>Review your profile</h1>
-    <p class="muted">Correct anything that is wrong. A level you do not know can stay Unknown.</p>
+    <p class="muted">Correct anything that is wrong. A level you do not know can stay Unknown. If you replace a skill, choose its level again: the old suggestion is not carried over.</p>
 
     @if ($usedFallback)
         <x-alert type="info">Skills were matched without the AI assistant.</x-alert>
@@ -50,13 +56,13 @@
                 <div class="grid">
                     <div class="form-field">
                         <label for="skill-{{ $index }}-name">Skill</label>
-                        <input id="skill-{{ $index }}-name" name="skills[{{ $index }}][name]" type="text" maxlength="255" list="catalog-skills" value="{{ old("skills.$index.name", $row['name']) }}">
+                        <input id="skill-{{ $index }}-name" name="skills[{{ $index }}][name]" type="text" maxlength="255" list="catalog-skills" value="{{ $prior("skills.$index.name", $row['name']) }}">
                     </div>
                     <div class="form-field">
                         <label for="skill-{{ $index }}-level">Level</label>
                         <select id="skill-{{ $index }}-level" name="skills[{{ $index }}][level]">
                             @foreach (\App\Enums\SkillLevel::cases() as $level)
-                                <option value="{{ $level->value }}" @selected(old("skills.$index.level", $row['level']) === $level->value)>{{ $level->label() }}</option>
+                                <option value="{{ $level->value }}" @selected($prior("skills.$index.level", $row['level']) === $level->value)>{{ $level->label() }}</option>
                             @endforeach
                         </select>
                     </div>
@@ -64,7 +70,7 @@
 
                 <p class="muted">{{ $row['evidence'] === null ? 'No evidence of a level in the CV.' : 'Evidence: '.$row['evidence'] }}</p>
 
-                <label><input type="checkbox" name="skills[{{ $index }}][remove]" value="1" @checked(old("skills.$index.remove"))> Remove</label>
+                <label><input type="checkbox" name="skills[{{ $index }}][remove]" value="1" @checked($prior("skills.$index.remove"))> Remove</label>
             </section>
         @endforeach
 
@@ -72,13 +78,13 @@
             <div class="grid">
                 <div class="form-field">
                     <label for="new-skill-name">Skill</label>
-                    <input id="new-skill-name" name="new_skill[name]" type="text" maxlength="255" list="catalog-skills" value="{{ old('new_skill.name') }}">
+                    <input id="new-skill-name" name="new_skill[name]" type="text" maxlength="255" list="catalog-skills" value="{{ $prior('new_skill.name') }}">
                 </div>
                 <div class="form-field">
                     <label for="new-skill-level">Level</label>
                     <select id="new-skill-level" name="new_skill[level]">
                         @foreach (\App\Enums\SkillLevel::cases() as $level)
-                            <option value="{{ $level->value }}" @selected(old('new_skill.level') === $level->value)>{{ $level->label() }}</option>
+                            <option value="{{ $level->value }}" @selected($prior('new_skill.level') === $level->value)>{{ $level->label() }}</option>
                         @endforeach
                     </select>
                 </div>
@@ -91,7 +97,7 @@
         <x-card title="Experience">
             <div class="form-field">
                 <label for="experience_summary">Experience notes</label>
-                <textarea id="experience_summary" name="experience_summary" rows="6" maxlength="5000">{{ old('experience_summary', $summary) }}</textarea>
+                <textarea id="experience_summary" name="experience_summary" rows="6" maxlength="5000">{{ $prior('experience_summary', $summary) }}</textarea>
             </div>
         </x-card>
 

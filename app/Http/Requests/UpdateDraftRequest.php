@@ -4,12 +4,11 @@ declare(strict_types=1);
 
 namespace App\Http\Requests;
 
-use App\Data\CvDraftSkill;
-use App\Data\CvExtractionResult;
 use App\Enums\SkillLevel;
-use App\Services\Catalog\SkillMatcher;
+use App\Services\Profile\CvDraftService;
+use App\Support\CurrentLearner;
 use Illuminate\Foundation\Http\FormRequest;
-use Illuminate\Support\Str;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Validation\Rule;
 
 /**
@@ -22,6 +21,27 @@ final class UpdateDraftRequest extends FormRequest
     public function authorize(): bool
     {
         return true;
+    }
+
+    /**
+     * Runs before validation: a form for another learner or an older draft is
+     * turned away without flashing any of its fields into the session.
+     */
+    protected function prepareForValidation(): void
+    {
+        $drafts = app(CvDraftService::class);
+
+        if ($drafts->currentFor(app(CurrentLearner::class)->require()) === null) {
+            throw new HttpResponseException(
+                redirect()->route('profile.import')->with('status', 'There is no CV draft for this learner. Import a CV first.'),
+            );
+        }
+
+        if (! $drafts->isCurrentVersion($this->input('draft_token'))) {
+            throw new HttpResponseException(
+                redirect()->route('profile.draft')->with('status', 'The draft changed since that page was opened. Review it again.'),
+            );
+        }
     }
 
     /**
@@ -56,74 +76,24 @@ final class UpdateDraftRequest extends FormRequest
     }
 
     /**
-     * The draft with the submitted corrections applied. On confirm, a level
-     * that was not submitted was never reviewed, so it is saved as Unknown.
+     * The submitted skill rows, keyed by draft index.
+     *
+     * @return array<int|string, array{name?: ?string, level?: ?string, remove?: mixed}>
      */
-    public function revise(CvExtractionResult $draft, SkillMatcher $matcher, bool $confirming): CvExtractionResult
+    public function rows(): array
     {
-        $skills = [];
-
-        foreach ($draft->skills as $index => $skill) {
-            if ($this->boolean("skills.{$index}.remove")) {
-                continue;
-            }
-
-            $name = $this->validated("skills.{$index}.name");
-            [$skillId, $name] = $name === null
-                ? [$skill->skillId, $skill->name]
-                : self::resolve($matcher, (string) $name);
-            $level = SkillLevel::tryFrom((string) $this->validated("skills.{$index}.level"))
-                ?? ($confirming ? SkillLevel::Unknown : $skill->suggestedLevel);
-
-            $this->keep($skills, new CvDraftSkill($skillId, $name, $level, $skill->evidence, $skill->intent), false);
-        }
-
-        $added = $this->validated('new_skill.name');
-        if ($added !== null) {
-            [$skillId, $name] = self::resolve($matcher, (string) $added);
-            $level = SkillLevel::tryFrom((string) $this->validated('new_skill.level')) ?? SkillLevel::Unknown;
-
-            $this->keep($skills, new CvDraftSkill($skillId, $name, $level, null), true);
-        }
-
-        return new CvExtractionResult(array_values($skills), $draft->experienceNotes, $draft->usedFallback, $draft->fallbackReason);
+        return (array) $this->validated('skills', []);
     }
 
-    /**
-     * A typed name as a catalog match (id and catalog name) or an unlisted skill.
-     *
-     * @return array{?int, string}
-     */
-    public static function resolve(SkillMatcher $matcher, string $name): array
+    /** @return array{name?: ?string, level?: ?string} */
+    public function added(): array
     {
-        $name = Str::squish($name);
-        $canonical = array_change_key_case(SkillMatcher::ALIASES)[strtolower($name)] ?? $name;
-        $match = $matcher->findByName($canonical);
-
-        return $match === null ? [null, $name] : [$match->id, $match->name];
+        return (array) $this->validated('new_skill', []);
     }
 
-    /**
-     * Keeps one entry per skill and intent, because the profile does. An added
-     * skill is an explicit choice; between two corrected rows the higher level wins.
-     *
-     * @param  array<string, CvDraftSkill>  $skills
-     */
-    private function keep(array &$skills, CvDraftSkill $skill, bool $explicit): void
+    /** The submitted experience notes, or null when the field was not sent. */
+    public function summary(): ?string
     {
-        $key = ($skill->skillId ?? 'custom:'.$skill->name).'|'.$skill->intent->value;
-        $existing = $skills[$key] ?? null;
-
-        if ($existing !== null && ! $explicit && ! $skill->suggestedLevel->meets($existing->suggestedLevel)) {
-            return;
-        }
-
-        $skills[$key] = new CvDraftSkill(
-            $skill->skillId,
-            $skill->name,
-            $skill->suggestedLevel,
-            $skill->evidence ?? $existing?->evidence,
-            $skill->intent,
-        );
+        return $this->has('experience_summary') ? (string) $this->validated('experience_summary') : null;
     }
 }

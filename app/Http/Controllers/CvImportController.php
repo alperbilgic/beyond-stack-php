@@ -41,8 +41,7 @@ final class CvImportController extends Controller
             return $this->recover();
         }
 
-        $this->drafts->store($draft);
-        ProfileDraftController::claim($learner);
+        $this->drafts->storeFor($learner, $draft);
 
         return redirect()->route('profile.draft');
     }
