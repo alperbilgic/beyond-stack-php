@@ -14,10 +14,9 @@ use App\Models\Goal;
 use App\Models\GoalRequirement;
 use App\Models\Learner;
 use App\Models\LearnerSkill;
-use App\Models\LearningStep;
 use App\Services\Path\ProgressService;
 use App\Support\CurrentLearner;
-use Illuminate\Support\Collection;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\View\View;
 
 /**
@@ -40,14 +39,23 @@ final class HomeController extends Controller
             : null;
         $path = $activePath ?? $completedPath;
 
-        // The same steps and summary the path page shows.
-        $steps = $path === null ? new Collection : $progress->currentSteps($path);
         $summary = $path === null ? null : $progress->summary($path);
         $pathCompleted = $completedPath !== null || ($summary !== null && $summary->isComplete);
 
-        // The bar counts required exercises; a path of only optional ones counts them all.
-        $required = $steps->reject(fn (LearningStep $step): bool => (bool) $step->is_optional);
+        $completedIds = $summary === null ? [] : $summary->completedStepIds;
+        $allSteps = $path === null ? new Collection : $path->steps()->get();
+        // A revision keeps dropped completed steps for credit; the summary leaves them out.
+        $steps = $allSteps->diff($allSteps->where('status', StepStatus::Completed)->whereNotIn('id', $completedIds));
+
+        // The path page's rules: required steps count (all of them when every one
+        // is optional), a skipped one is resolved, and a complete path is full.
+        $required = $steps->where('is_optional', false);
         $counted = $required->isNotEmpty() ? $required : $steps;
+        $resolved = match (true) {
+            $summary !== null && $summary->isComplete => $counted->count(),
+            $required->isNotEmpty() => $required->where('status', '!=', StepStatus::Pending)->count(),
+            default => count($completedIds),
+        };
 
         return view('home', [
             'learner' => $learner,
@@ -60,7 +68,7 @@ final class HomeController extends Controller
             'openOptionalSteps' => $steps->where('is_optional', true)->where('status', StepStatus::Pending)->count(),
             'progressSummary' => $summary,
             'progressTotal' => $counted->count(),
-            'progressCompleted' => $counted->whereIn('id', $summary === null ? [] : $summary->completedStepIds)->count(),
+            'progressCompleted' => $resolved,
             'targetSkillLabels' => $goal === null ? [] : $this->targetSkillLabels($goal),
             'topKnownSkillLabels' => $this->topKnownSkillLabels($learner),
         ]);
@@ -68,13 +76,18 @@ final class HomeController extends Controller
 
     /**
      * The skills the learner asked to learn. A described goal has none, so the
-     * skills its outcome requires stand in. Scoped-out requirements are left out.
+     * skills its outcome requires stand in. Scoped-out requirements are left
+     * out, and scoping out every target does not bring the outcome's skills in.
      *
      * @return list<string>
      */
     private function targetSkillLabels(Goal $goal): array
     {
-        $labelsFrom = fn (RequirementSource $source): array => array_values($goal->requirements()
+        $source = $goal->requirements()->where('source', RequirementSource::Target)->exists()
+            ? RequirementSource::Target
+            : RequirementSource::Outcome;
+
+        return array_values($goal->requirements()
             ->with('skill')
             ->where('source', $source)
             ->where('gap_status', '!=', GapStatus::Excluded)
@@ -84,10 +97,6 @@ final class HomeController extends Controller
             ->filter()
             ->unique()
             ->all());
-
-        $targets = $labelsFrom(RequirementSource::Target);
-
-        return $targets !== [] ? $targets : $labelsFrom(RequirementSource::Outcome);
     }
 
     /**

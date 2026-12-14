@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Shell;
 
+use App\Data\PersonalizedPathResult;
+use App\Data\PlannedStep;
 use App\Enums\GapStatus;
 use App\Enums\GoalStatus;
+use App\Enums\PathGenerationMode;
 use App\Enums\PathStatus;
 use App\Enums\RequirementSource;
 use App\Enums\SkillIntent;
@@ -169,6 +172,34 @@ class LearnerSwitchTest extends TestCase
             ->assertSeeInOrder(['Laravel', 'SQL']);
     }
 
+    public function test_excluded_explicit_target_does_not_bring_in_outcome_skills(): void
+    {
+        $learner = Learner::factory()->create();
+        $goal = $this->goalFor($learner);
+        $this->requirement($goal, RequirementSource::Target, 'Redis', ['gap_status' => GapStatus::Excluded]);
+        $this->requirement($goal, RequirementSource::Outcome, 'SQL');
+
+        $this->dashboardFor($learner)
+            ->assertViewHas('targetSkillLabels', [])
+            ->assertDontSee('Skills to master');
+    }
+
+    public function test_profile_card_previews_a_long_experience_summary(): void
+    {
+        $learner = Learner::factory()->create([
+            'experience_summary' => 'Baked fictional bread. '.str_repeat('Then kneaded more dough. ', 100).'Final chapter.',
+        ]);
+        LearnerSkill::factory()->for($learner)->create(['skill_id' => $this->skill('PHP')->id]);
+
+        $card = $this->profileCard($this->dashboardFor($learner));
+
+        $this->assertStringContainsString('Baked fictional bread.', $card);
+        $this->assertStringNotContainsString('Final chapter.', $card);
+        $this->assertLessThan(200, mb_strlen(trim(strip_tags(
+            (string) preg_replace('#^.*<p class="muted summary-preview">(.*?)</p>.*$#s', '$1', $card)
+        ))));
+    }
+
     public function test_profile_card_shows_count_and_at_most_six_known_skills(): void
     {
         $learner = Learner::factory()->create();
@@ -191,10 +222,11 @@ class LearnerSwitchTest extends TestCase
 
         $response = $this->dashboardFor($learner)
             ->assertViewHas('topKnownSkillLabels', ['Docker', 'Java', 'PHP', 'AWS', 'SQL', 'CSS'])
-            ->assertSee('8 skills in your profile.')
-            ->assertSee(route('profile.show'));
+            ->assertSee('8 skills in your profile.');
 
-        preg_match('#<ul class="known-skills"[^>]*>(.*?)</ul>#s', (string) $response->getContent(), $list);
+        $card = $this->profileCard($response);
+        $this->assertStringContainsString('href="'.route('profile.show').'"', $card);
+        preg_match('#<ul class="known-skills"[^>]*>(.*?)</ul>#s', $card, $list);
         $this->assertSame(6, substr_count($list[1] ?? '', '<li class="pill'));
     }
 
@@ -215,22 +247,13 @@ class LearnerSwitchTest extends TestCase
         $learner = Learner::factory()->create();
         $goal = $this->goalFor($learner);
         $path = LearningPath::factory()->for($goal)->create();
-        $steps = [
-            [StepStatus::Completed, false, 10, 1],
-            [StepStatus::Pending, false, 20, 2],
-            [StepStatus::Pending, false, 25, 3],
-            [StepStatus::Pending, true, 15, 4],
-            // History left by a revision: no longer part of the path's progress.
-            [StepStatus::Completed, false, 40, PathRevisionService::HISTORY_SORT_BASE],
-        ];
-        foreach ($steps as [$status, $optional, $minutes, $order]) {
-            LearningStep::factory()->for($path, 'path')->create([
-                'status' => $status,
-                'is_optional' => $optional,
-                'estimated_minutes' => $minutes,
-                'sort_order' => $order,
-            ]);
-        }
+        $this->step($path, 'kept:done', StepStatus::Completed, 10, 1);
+        $this->step($path, 'kept:next', StepStatus::Pending, 20, 2);
+        $this->step($path, 'kept:later', StepStatus::Pending, 25, 3);
+        $this->step($path, 'kept:extra', StepStatus::Pending, 15, 4, true);
+        $this->step($path, 'dropped:done', StepStatus::Completed, 40, 5);
+        // A revision without the last step keeps it as history, for credit only.
+        $this->revise($path, ['kept:done', 'kept:next', 'kept:later', 'kept:extra']);
         $summary = app(ProgressService::class)->summary($path);
 
         $this->dashboardFor($learner)
@@ -238,6 +261,33 @@ class LearnerSwitchTest extends TestCase
             ->assertSee('role="progressbar"', false)
             ->assertSee('1 of 3 done')
             ->assertSee('45 min left');
+    }
+
+    public function test_dashboard_progress_counts_skipped_required_steps_as_resolved(): void
+    {
+        $learner = Learner::factory()->create();
+        $goal = $this->goalFor($learner);
+        $path = LearningPath::factory()->for($goal)->create();
+        $this->step($path, 'a', StepStatus::Completed, 10, 1);
+        $this->step($path, 'b', StepStatus::Skipped, 20, 2);
+        $this->step($path, 'c', StepStatus::Pending, 25, 3);
+
+        $this->dashboardFor($learner)
+            ->assertSee('2 of 3 done')
+            ->assertSee('25 min left');
+    }
+
+    public function test_dashboard_progress_is_full_when_the_rest_is_completed_or_skipped(): void
+    {
+        $learner = Learner::factory()->create();
+        $goal = $this->goalFor($learner);
+        $path = LearningPath::factory()->for($goal)->create();
+        $this->step($path, 'a', StepStatus::Completed, 10, 1);
+        $this->step($path, 'b', StepStatus::Skipped, 20, 2);
+
+        $this->dashboardFor($learner)
+            ->assertSee('2 of 2 done')
+            ->assertSee('Path completed');
     }
 
     public function test_dashboard_without_a_goal_offers_to_set_one(): void
@@ -411,6 +461,55 @@ class LearnerSwitchTest extends TestCase
             'source' => $source,
             'skill_id' => $skillName === null ? null : $this->skill($skillName)->id,
         ]);
+    }
+
+    private function step(LearningPath $path, string $key, StepStatus $status, int $minutes, int $order, bool $optional = false): void
+    {
+        LearningStep::factory()->for($path, 'path')->create([
+            'outcome_key' => $key,
+            'status' => $status,
+            'estimated_minutes' => $minutes,
+            'sort_order' => $order,
+            'is_optional' => $optional,
+        ]);
+    }
+
+    /**
+     * Applies a revision that keeps only the steps with these outcome keys.
+     *
+     * @param  list<string>  $keys
+     */
+    private function revise(LearningPath $path, array $keys): void
+    {
+        $planned = $path->steps()->get()
+            ->whereIn('outcome_key', $keys)
+            ->map(fn (LearningStep $step): PlannedStep => new PlannedStep(
+                $step->outcome_key,
+                $step->skill_label,
+                $step->title,
+                $step->exercise,
+                $step->rationale,
+                $step->estimated_minutes,
+                $step->completion_criterion,
+                null,
+                (bool) $step->is_optional,
+            ))
+            ->values()
+            ->all();
+        $revisions = app(PathRevisionService::class);
+        $candidate = new PersonalizedPathResult($planned, PathGenerationMode::Personalized, null);
+
+        $revisions->apply($path, $revisions->preview($path, $candidate));
+    }
+
+    /**
+     * @param  TestResponse<Response>  $dashboard
+     */
+    private function profileCard(TestResponse $dashboard): string
+    {
+        preg_match('#<h2 class="card-title">Profile</h2>(.*?)</section>#s', (string) $dashboard->getContent(), $card);
+
+        return $card[1] ?? '';
     }
 
     /**

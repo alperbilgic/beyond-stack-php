@@ -29,9 +29,14 @@
         list-style: none;
     }
 
+    /* A custom skill name can be 100 characters with no spaces. */
     .tag-list .badge,
     .known-skills .badge {
+        min-width: 0;
+        max-width: 100%;
+        overflow-wrap: anywhere;
         white-space: normal;
+        border-radius: var(--radius-md);
     }
 </style>
 @endpush
@@ -127,7 +132,7 @@
                 </ul>
             @endif
             @if ($learner->experience_summary)
-                <p class="muted">{{ $learner->experience_summary }}</p>
+                <p class="muted summary-preview">{{ Str::limit($learner->experience_summary, 160) }}</p>
             @endif
             @if (Route::has('profile.show'))
                 <p><a class="btn btn-secondary" href="{{ route('profile.show') }}">View profile</a></p>
