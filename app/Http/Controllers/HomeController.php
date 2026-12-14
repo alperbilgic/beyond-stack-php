@@ -30,6 +30,19 @@ final class HomeController extends Controller
     public function __invoke(CurrentLearner $currentLearner, ProgressService $progress): View
     {
         $learner = $currentLearner->require();
+
+        // One transaction, so a step completed meanwhile cannot show up in
+        // some of the reads (summary, steps, path status) and not in others.
+        return view('home', $learner->getConnection()->transaction(
+            fn (): array => $this->dashboard($learner, $progress),
+        ));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function dashboard(Learner $learner, ProgressService $progress): array
+    {
         $goal = $learner->currentGoal();
         $activePath = $goal?->activePath();
         // A finished path is saved as completed (PATH Task 2) and stays on the
@@ -57,7 +70,7 @@ final class HomeController extends Controller
             default => count($completedIds),
         };
 
-        return view('home', [
+        return [
             'learner' => $learner,
             'skillCount' => $learner->skills()->count(),
             'goal' => $goal,
@@ -71,7 +84,7 @@ final class HomeController extends Controller
             'progressCompleted' => $resolved,
             'targetSkillLabels' => $goal === null ? [] : $this->targetSkillLabels($goal),
             'topKnownSkillLabels' => $this->topKnownSkillLabels($learner),
-        ]);
+        ];
     }
 
     /**

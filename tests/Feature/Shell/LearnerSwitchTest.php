@@ -24,11 +24,16 @@ use App\Models\Skill;
 use App\Services\Path\PathRevisionService;
 use App\Services\Path\ProgressService;
 use App\Support\CurrentLearner;
+use Closure;
 use Database\Seeders\SkillCatalogSeeder;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\TestResponse;
+use PDOException;
 use Tests\TestCase;
 
 /**
@@ -290,6 +295,40 @@ class LearnerSwitchTest extends TestCase
             ->assertSee('Path completed');
     }
 
+    public function test_dashboard_reads_one_snapshot_when_a_step_is_completed_meanwhile(): void
+    {
+        $this->onFileDatabase(function (): void {
+            $learner = Learner::factory()->create();
+            $goal = $this->goalFor($learner);
+            $path = LearningPath::factory()->for($goal)->create();
+            $this->step($path, 'a', StepStatus::Completed, 10, 1);
+            $this->step($path, 'b', StepStatus::Pending, 20, 2);
+            $this->step($path, 'c', StepStatus::Pending, 25, 3);
+            $next = LearningStep::on('writer')->where('outcome_key', 'b')->firstOrFail();
+
+            // Another request completes a step right after the dashboard first reads the steps.
+            $attempted = false;
+            DB::listen(function (QueryExecuted $query) use (&$attempted, $next): void {
+                if ($attempted || $query->connectionName !== 'reader' || ! str_starts_with($query->sql, 'select * from "learning_steps"')) {
+                    return;
+                }
+                $attempted = true;
+                try {
+                    app(ProgressService::class)->complete($next);
+                } catch (PDOException $e) {
+                    // The open read holds the writer off until the dashboard is done.
+                    $this->assertStringContainsString('database is locked', $e->getMessage());
+                }
+            });
+
+            $this->dashboardFor($learner)
+                ->assertSee('1 of 3 done')
+                ->assertSee('45 min left')
+                ->assertSee($next->title);
+            $this->assertTrue($attempted);
+        });
+    }
+
     public function test_dashboard_without_a_goal_offers_to_set_one(): void
     {
         $this->dashboardFor(Learner::factory()->create())
@@ -437,6 +476,30 @@ class LearnerSwitchTest extends TestCase
         $feature = (string) file_get_contents(base_path('routes/web/learners.php'));
         $this->assertStringContainsString("'learners.index'", $feature);
         $this->assertStringContainsString("'llm.outage'", $feature);
+    }
+
+    /**
+     * Runs the scenario on a database file that two connections share, which
+     * the in-memory test database cannot do. "reader" is the default one.
+     */
+    private function onFileDatabase(Closure $scenario): void
+    {
+        $default = config('database.default');
+        $file = (string) tempnam(sys_get_temp_dir(), 'dashboard');
+        foreach (['reader', 'writer'] as $name) {
+            config(["database.connections.{$name}" => ['database' => $file, 'busy_timeout' => 1] + config('database.connections.sqlite')]);
+        }
+
+        try {
+            config(['database.default' => 'reader']);
+            Artisan::call('migrate', ['--database' => 'reader', '--force' => true]);
+            $scenario();
+        } finally {
+            config(['database.default' => $default]);
+            DB::purge('reader');
+            DB::purge('writer');
+            unlink($file);
+        }
     }
 
     private function skill(string $name): Skill
