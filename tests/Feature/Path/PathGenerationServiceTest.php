@@ -466,8 +466,53 @@ class PathGenerationServiceTest extends TestCase
         $this->assertNull($this->service()->build($goal, $gap, $current));
 
         $this->assertSame(2, $llm->calls);
+        // Two freshness checks and one re-read before the second generation;
+        // nothing is derived after the final candidate is rejected.
+        $this->assertSame(3, $reads);
         $this->assertSame(0, LearningPath::query()->count());
         $this->assertSame(GoalStatus::Draft, $goal->refresh()->status);
+    }
+
+    /**
+     * The first candidate is stale. Re-deriving the gap before the second
+     * generation writes, while another request holds the SQLite write lock:
+     * it backs off and retries once the other request commits, then the
+     * path is built from the new gap.
+     */
+    public function test_build_retries_the_gap_re_read_blocked_by_another_writer(): void
+    {
+        $this->onSharedDatabaseFile(function (PDO $other, string $connection): void {
+            $this->seed(SkillCatalogSeeder::class);
+            [$goal, $gap] = $this->goalWithGap();
+            $changed = new GapReport($gap->goalId, $gap->items, false, ['Changed by another request']);
+            $llm = $this->scriptedLlm(fn (): PersonalizedPathResult => self::personalized($gap));
+            $listId = (int) $gap->byKey('laravel:list-endpoint')?->requirementId;
+            $reads = 0;
+            $current = function (Goal $g) use ($other, $changed, $listId, &$reads): GapReport {
+                if (++$reads === 1) {
+                    // The freshness check: the other request now takes the write lock.
+                    $other->exec('BEGIN DEFERRED TRANSACTION');
+                    $other->exec("UPDATE learners SET display_name = 'Other request' WHERE id = (SELECT min(id) FROM learners)");
+
+                    return $changed;
+                }
+
+                // Re-deriving the gap persists requirements, like GapService::recalculate.
+                DB::table('goal_requirements')->where('id', $listId)->update(['reason' => 'Derived again.']);
+
+                return $changed;
+            };
+            $committed = $this->onFirstBackOff(fn () => $other->exec('COMMIT'));
+
+            $path = $this->service()->build($goal, $gap, $current);
+
+            $this->assertTrue($committed->value, 'The re-read never backed off from the lock.');
+            $this->assertNotNull($path);
+            $this->assertSame(2, $llm->calls);
+            $this->assertSame('Derived again.', GoalRequirement::query()->findOrFail($listId)->reason);
+            $this->assertSame(GoalStatus::Active, $goal->refresh()->status);
+            $this->assertNoOpenTransaction($connection);
+        });
     }
 
     public function test_build_neither_adds_a_path_nor_reopens_a_goal_completed_during_generation(): void

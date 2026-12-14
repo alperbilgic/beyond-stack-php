@@ -133,7 +133,9 @@ final class PathGenerationService
         $ownsTransaction = $db->transactionLevel() === 0;
         $goal = $g;
 
-        for ($round = 1; $round <= self::BUILD_ROUNDS; $round++) {
+        $rounds = 0;
+        while (true) {
+            $rounds++;
             if (self::goalStatus($goal->status) === GoalStatus::Completed) {
                 return null;
             }
@@ -161,11 +163,22 @@ final class PathGenerationService
                 return null;
             }
 
-            $goal = $goal->fresh() ?? $goal;
-            $gap = $currentGap($goal);
-        }
+            if ($rounds >= self::BUILD_ROUNDS) {
+                return null;
+            }
 
-        return null;
+            // Deriving the gap writes requirements, so it gets the same
+            // contention retry as the guarded transaction.
+            $goal = $goal->fresh() ?? $goal;
+            $fresh = $goal;
+            /** @var GapReport $gap */
+            $gap = retry(
+                $ownsTransaction ? self::PERSIST_ATTEMPTS : 1,
+                fn (): GapReport => $this->inTransaction($db, $ownsTransaction, fn (): GapReport => $currentGap($fresh)),
+                fn (int $attempt): int => self::BACKOFF_MS * $attempt,
+                fn (Throwable $e): bool => $this->concurrency->causedByConcurrencyError($e),
+            );
+        }
     }
 
     /**
