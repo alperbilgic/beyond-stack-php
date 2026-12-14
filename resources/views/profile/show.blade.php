@@ -79,7 +79,7 @@
                     <label for="skill_id">Skill</label>
                     <select id="skill_id" name="skill_id">
                         @foreach ($catalog as $option)
-                            <option value="{{ $option->id }}" @selected((string) old('skill_id') === (string) $option->id)>{{ $option->name }}</option>
+                            <option value="{{ $option->id }}" @selected(old('skill_id') === (string) $option->id)>{{ $option->name }}</option>
                         @endforeach
                     </select>
                 </div>

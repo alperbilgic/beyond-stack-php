@@ -126,9 +126,9 @@ class CvDraftServiceTest extends TestCase
         $result = app(CvDraftService::class)->extract("Built APIs with Django.\nUsed SQL daily.");
         $skills = collect($result->skills)->keyBy('name');
 
-        $this->assertSame('Django: built with it, according to the CV', $skills['Django']->evidence);
+        $this->assertNull($skills['Django']->evidence);
         $this->assertSame('Used SQL daily.', $skills['SQL']->evidence);
-        $this->assertSame(['Building experience with Django, according to the CV.'], $result->experienceNotes);
+        $this->assertSame([], $result->experienceNotes);
     }
 
     public function test_an_llm_echo_of_the_cv_is_not_kept(): void
@@ -144,8 +144,66 @@ class CvDraftServiceTest extends TestCase
 
         $result = app(CvDraftService::class)->extract($cv);
 
-        $this->assertSame('Django: used it, according to the CV', $result->skills[0]->evidence);
+        $this->assertNull($result->skills[0]->evidence);
         $this->assertSame(['Has shipped one web application.'], $result->experienceNotes);
+    }
+
+    public function test_a_dropped_excerpt_never_becomes_a_building_claim(): void
+    {
+        $django = Skill::query()->where('name', 'Django')->firstOrFail();
+        $cv = 'Mentored a team that reviews Django code.';
+        FakeLlmClient::bind()->willExtract(new CvExtractionResult(
+            [new CvDraftSkill($django->id, 'Django', SkillLevel::GuideOthers, $cv)],
+            [$cv],
+            false,
+            null,
+        ));
+
+        $result = app(CvDraftService::class)->extract($cv);
+
+        $this->assertNull($result->skills[0]->evidence);
+        $this->assertSame(SkillLevel::GuideOthers, $result->skills[0]->suggestedLevel);
+        $this->assertSame([], $result->experienceNotes);
+    }
+
+    public function test_imported_skill_names_are_catalog_names_or_short_labels(): void
+    {
+        $django = Skill::query()->where('name', 'Django')->firstOrFail();
+        $echo = 'Spent four years on billing software for a fictional club.';
+        FakeLlmClient::bind()->willExtract(new CvExtractionResult(
+            [
+                new CvDraftSkill($django->id, $echo, SkillLevel::Unknown, null),
+                new CvDraftSkill(null, 'flask', SkillLevel::Unknown, null),
+                new CvDraftSkill(null, $echo, SkillLevel::Unknown, null),
+                new CvDraftSkill(null, str_repeat('x', 61), SkillLevel::Unknown, null),
+                new CvDraftSkill(null, 'Ledger tooling', SkillLevel::Unknown, null),
+            ],
+            [],
+            false,
+            null,
+        ));
+
+        $result = app(CvDraftService::class)->extract($echo.' '.self::FILLER);
+
+        $this->assertSame(['Django', 'Flask', 'Ledger tooling'], array_column($result->skills, 'name'));
+        $this->assertNotNull($result->skills[1]->skillId);
+    }
+
+    public function test_short_labels_cannot_reassemble_the_cv(): void
+    {
+        FakeLlmClient::bind()->willExtract(new CvExtractionResult(
+            [
+                new CvDraftSkill(null, 'Ledger tooling upkeep', SkillLevel::Unknown, null),
+                new CvDraftSkill(null, 'for fictional clubs', SkillLevel::Unknown, null),
+            ],
+            [],
+            false,
+            null,
+        ));
+
+        $result = app(CvDraftService::class)->extract('Ledger tooling upkeep for fictional clubs');
+
+        $this->assertSame(['Ledger tooling upkeep'], array_column($result->skills, 'name'));
     }
 
     public function test_a_stored_draft_belongs_to_one_learner(): void

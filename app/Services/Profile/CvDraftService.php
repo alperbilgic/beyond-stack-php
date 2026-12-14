@@ -47,7 +47,19 @@ final class CvDraftService
             $result = $this->fallback->extract($text, $e->reason);
         }
 
-        return $this->guard->apply($result, $text);
+        return $this->guard->apply($this->canonical($result), $text);
+    }
+
+    /** Catalog matches carry the catalog's name, never the name the model wrote. */
+    private function canonical(CvExtractionResult $result): CvExtractionResult
+    {
+        $skills = array_map(function (CvDraftSkill $skill): CvDraftSkill {
+            [$skillId, $name] = $this->identify($skill->skillId, $skill->name);
+
+            return new CvDraftSkill($skillId, $name, $skill->suggestedLevel, $skill->evidence, $skill->intent);
+        }, $result->skills);
+
+        return new CvExtractionResult($skills, $result->experienceNotes, $result->usedFallback, $result->fallbackReason);
     }
 
     public function store(CvExtractionResult $r): void

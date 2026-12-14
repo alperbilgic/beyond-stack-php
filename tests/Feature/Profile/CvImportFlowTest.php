@@ -29,6 +29,9 @@ class CvImportFlowTest extends TestCase
 
     private const CV = 'Built REST APIs with Django and SQL for four years.';
 
+    /** Long enough around the skills that their sentence may be kept as evidence. */
+    private const QUOTABLE = self::CV.' Outside work the applicant enjoys long walks, reads widely about history, cooks for friends on weekends and volunteers at a local library.';
+
     private Learner $learner;
 
     protected function setUp(): void
@@ -51,7 +54,7 @@ class CvImportFlowTest extends TestCase
 
     public function test_paste_text_shows_editable_draft(): void
     {
-        $this->post(route('profile.import.store'), ['cv_text' => self::CV])
+        $this->post(route('profile.import.store'), ['cv_text' => self::QUOTABLE])
             ->assertRedirect(route('profile.draft'));
 
         $response = $this->get(route('profile.draft'))->assertOk();
@@ -60,7 +63,7 @@ class CvImportFlowTest extends TestCase
             ->assertSee('value="REST API"', false)
             ->assertSee('value="SQL"', false)
             ->assertSee('Skills were matched without the AI assistant.')
-            ->assertSee('Django: built with it, according to the CV')
+            ->assertSee('Evidence: Built REST APIs with Django and SQL for four years.')
             ->assertSee('name="experience_summary"', false)
             ->assertSee('Remove')
             ->assertSee('Add a skill')
@@ -115,7 +118,7 @@ class CvImportFlowTest extends TestCase
 
     public function test_correct_remove_add_then_continue(): void
     {
-        $this->post(route('profile.import.store'), ['cv_text' => self::CV]);
+        $this->post(route('profile.import.store'), ['cv_text' => self::QUOTABLE]);
         $form = $this->draftForm();
         $form['skills'] = $this->edit($form['skills'], 'Django', ['name' => 'flask']);
         $form['skills'] = $this->edit($form['skills'], 'SQL', ['remove' => '1']);
@@ -130,6 +133,9 @@ class CvImportFlowTest extends TestCase
         $flask = $this->learner->skills()->where('skill_id', $this->skill('Flask')->id)->sole();
         $this->assertSame(SkillLevel::Unknown, $flask->level);
         $this->assertNull($flask->evidence_note);
+        // The untouched match keeps the sentence the replaced one lost.
+        $rest = $this->learner->skills()->where('skill_id', $this->skill('REST API')->id)->sole();
+        $this->assertSame(self::CV, $rest->evidence_note);
         $this->assertSame(SkillLevel::WorkIndependently, $this->savedLevels()['REST API']);
         $this->assertNull(session('cv_draft'));
         $this->get(route('profile.draft'))->assertRedirect(route('profile.import'));
@@ -137,7 +143,7 @@ class CvImportFlowTest extends TestCase
 
     public function test_a_replaced_match_saves_the_level_the_learner_chose(): void
     {
-        $this->post(route('profile.import.store'), ['cv_text' => self::CV]);
+        $this->post(route('profile.import.store'), ['cv_text' => self::QUOTABLE]);
         $form = $this->draftForm();
         $form['skills'] = $this->edit($form['skills'], 'Django', ['name' => 'Flask', 'level' => 'follow_example']);
 
@@ -183,7 +189,7 @@ class CvImportFlowTest extends TestCase
                 .$this->learner->skills()->pluck('evidence_note')->implode("\n");
             $copied = array_filter($lines, static fn (string $line): bool => str_contains($kept, rtrim($line, '.')));
             $this->assertLessThan(count($lines), count($copied), $case);
-            $this->assertStringContainsString('according to the CV', $kept, $case);
+            $this->assertNotSame(0, $this->learner->skills()->count(), $case);
             $session = serialize(session()->all());
             foreach ($lines as $line) {
                 $this->assertStringNotContainsString($line, $session, $case);
@@ -191,6 +197,66 @@ class CvImportFlowTest extends TestCase
             $this->learner->skills()->delete();
             $this->learner->update(['experience_summary' => null]);
         }
+    }
+
+    public function test_a_short_cv_keeps_no_excerpt(): void
+    {
+        $this->post(route('profile.import.store'), ['cv_text' => self::CV]);
+
+        $this->get(route('profile.draft'))
+            ->assertSee('No excerpt from the CV is kept for this skill.')
+            ->assertDontSee('Evidence:');
+    }
+
+    public function test_a_cv_echoed_as_a_skill_name_is_not_retained(): void
+    {
+        $cv = 'SENTINEL engineer who built the billing service with Django for a fictional club.';
+        FakeLlmClient::bind()->willExtract(new CvExtractionResult([
+            new CvDraftSkill($this->skill('Django')->id, $cv, SkillLevel::WorkIndependently, null),
+            new CvDraftSkill(null, $cv, SkillLevel::Unknown, null),
+        ], [], false, null));
+
+        $this->post(route('profile.import.store'), ['cv_text' => $cv]);
+        $this->assertStringNotContainsString('SENTINEL', serialize(session()->all()));
+        $this->post(route('profile.draft.confirm'), $this->draftForm())->assertRedirect();
+
+        $this->assertSame(['Django'], $this->savedLevels()->keys()->all());
+        $this->assertStringNotContainsString('SENTINEL', (string) json_encode([
+            $this->learner->skills()->get()->toArray(),
+            $this->learner->refresh()->toArray(),
+        ]));
+    }
+
+    public function test_an_invalid_current_form_returns_the_review_page_and_keeps_the_draft(): void
+    {
+        $this->post(route('profile.import.store'), ['cv_text' => self::QUOTABLE]);
+        $form = $this->draftForm();
+        $stored = session('cv_draft');
+        $bad = ['draft_token' => $form['draft_token']];
+        $cases = [
+            'skill name' => ['skills' => [['name' => ['x'], 'level' => 'unknown']]],
+            'level' => ['skills' => [['name' => 'Django', 'level' => ['x']]]],
+            'remove' => ['skills' => [['name' => 'Django', 'remove' => ['x']]]],
+            'skills' => ['skills' => 'x'],
+            'new skill name' => ['new_skill' => ['name' => ['x']]],
+            'new skill level' => ['new_skill' => ['name' => 'PHP', 'level' => ['x']]],
+            'experience notes' => ['experience_summary' => ['x']],
+        ];
+
+        foreach (['profile.draft.update' => 'put', 'profile.draft.confirm' => 'post'] as $route => $method) {
+            foreach ($cases as $case => $input) {
+                $this->{$method}(route($route), $bad + $input)
+                    ->assertRedirect(route('profile.draft'));
+
+                // The page's error list is the check: asserting on the session here would consume the flash.
+                $response = $this->get(route('profile.draft'));
+                $this->assertSame(200, $response->getStatusCode(), "{$route}: {$case}");
+                $response->assertSee('Please fix the following');
+                $this->assertSame($form['draft_token'], $this->readForm($response)['draft_token'], "{$route}: {$case}");
+                $this->assertSame($stored, session('cv_draft'), "{$route}: {$case}");
+            }
+        }
+        $this->assertSame(0, LearnerSkill::query()->count());
     }
 
     public function test_an_invalid_stale_form_flashes_nothing(): void

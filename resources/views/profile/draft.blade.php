@@ -17,7 +17,12 @@
     @php
         // Old input belongs to one draft version; a newer draft must not show it.
         $reuse = old('draft_token') === $token;
-        $prior = static fn (string $key, mixed $default = null): mixed => $reuse ? old($key, $default) : $default;
+        // A rejected field may be an array; only text can go back into the form.
+        $prior = static function (string $key, ?string $default = null) use ($reuse): ?string {
+            $value = $reuse ? old($key, $default) : $default;
+
+            return is_string($value) || $value === null ? $value : $default;
+        };
     @endphp
 
     <h1>Review your profile</h1>
@@ -68,7 +73,7 @@
                     </div>
                 </div>
 
-                <p class="muted">{{ $row['evidence'] === null ? 'No evidence of a level in the CV.' : 'Evidence: '.$row['evidence'] }}</p>
+                <p class="muted">{{ $row['evidence'] === null ? 'No excerpt from the CV is kept for this skill.' : 'Evidence: '.$row['evidence'] }}</p>
 
                 <label><input type="checkbox" name="skills[{{ $index }}][remove]" value="1" @checked($prior("skills.$index.remove"))> Remove</label>
             </section>

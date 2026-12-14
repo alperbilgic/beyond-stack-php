@@ -66,7 +66,8 @@ final class LearnerSkillRequest extends FormRequest
     {
         return [function (Validator $validator) use ($profiles): void {
             $row = $this->learnerSkill();
-            $intent = SkillIntent::tryFrom($this->string('intent')->toString());
+            $input = $this->input('intent');
+            $intent = is_string($input) ? SkillIntent::tryFrom($input) : null;
             if ($row === null || $intent === null || $intent->value === $row->getRawOriginal('intent')) {
                 return;
             }

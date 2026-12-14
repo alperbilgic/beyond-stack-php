@@ -73,6 +73,22 @@ class ProfileEditTest extends TestCase
         $this->assertSame(0, LearnerSkill::query()->count());
     }
 
+    public function test_array_input_is_rejected_without_breaking_the_page(): void
+    {
+        $saved = $this->learnerSkill($this->learner, 'PHP');
+        $input = ['skill_id' => ['x'], 'intent' => ['x'], 'level' => ['x'], 'evidence_note' => ['x']];
+
+        foreach ([['post', route('profile.skills.store')], ['put', route('profile.skills.update', $saved)]] as [$method, $url]) {
+            $this->{$method}($url, $input)->assertRedirect(route('profile.show'));
+            $this->get(route('profile.show'))
+                ->assertOk()
+                ->assertSee('The selected intent is invalid.')
+                ->assertSee('The selected level is invalid.');
+        }
+
+        $this->assertSame(SkillLevel::Unknown, $saved->refresh()->level);
+    }
+
     public function test_profile_reopens_with_saved_skills(): void
     {
         $this->seed(LearnerSeeder::class);
