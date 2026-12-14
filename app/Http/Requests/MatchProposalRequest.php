@@ -5,27 +5,20 @@ declare(strict_types=1);
 namespace App\Http\Requests;
 
 use App\Models\Skill;
-use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
 /**
  * The reviewer matches a proposal to an existing catalog skill.
  */
-final class MatchProposalRequest extends FormRequest
+final class MatchProposalRequest extends ApproveProposalRequest
 {
-    protected $redirectRoute = 'review.index';
-
-    public function authorize(): bool
-    {
-        return true;
-    }
-
     /**
      * @return array<string, list<mixed>>
      */
     public function rules(): array
     {
         return [
+            ...parent::rules(),
             'skill_id' => ['required', 'integer', Rule::exists('skills', 'id')->where('is_catalog', true)],
         ];
     }

@@ -45,7 +45,7 @@ class Walkthrough3Test extends TestCase
     {
         [$goal, $proposal, $step] = $this->completeFirstExerciseWhilePending();
 
-        $this->post(route('review.approve', $proposal), ['proposed_name' => 'Htmx'])
+        $this->post(route('review.approve', $proposal), ['proposed_name' => 'Htmx', 'review_version' => 0])
             ->assertRedirect(route('review.index'));
 
         $skill = Skill::query()->where('name', 'Htmx')->sole();
@@ -60,7 +60,7 @@ class Walkthrough3Test extends TestCase
         $skill = Skill::query()->where('name', 'JavaScript')->sole();
         $catalogSize = Skill::query()->count();
 
-        $this->post(route('review.match', $proposal), ['proposed_name' => 'Htmx', 'skill_id' => $skill->id])
+        $this->post(route('review.match', $proposal), ['proposed_name' => 'Htmx', 'review_version' => 0, 'skill_id' => $skill->id])
             ->assertRedirect(route('review.index'));
 
         $this->assertSame(ProposalStatus::Matched, $proposal->refresh()->status);
@@ -74,7 +74,7 @@ class Walkthrough3Test extends TestCase
         $this->post(route('proposals.store'), ['name' => 'Telepathy', 'intent' => 'target']);
         $proposal = SkillProposal::query()->sole();
 
-        $this->post(route('review.decline', $proposal), ['proposed_name' => 'Telepathy', 'reason' => 'This is not a skill we can practise.'])
+        $this->post(route('review.decline', $proposal), ['proposed_name' => 'Telepathy', 'review_version' => 0, 'reason' => 'This is not a skill we can practise.'])
             ->assertRedirect(route('review.index'));
 
         $this->get(route('proposals.index'))

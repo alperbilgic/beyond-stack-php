@@ -7,6 +7,7 @@ namespace App\Http\Requests;
 use App\Enums\SkillIntent;
 use App\Models\Goal;
 use App\Support\CurrentLearner;
+use Closure;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -36,7 +37,12 @@ final class StoreProposalRequest extends FormRequest
         return [
             'name' => ['required', 'string', 'max:100'],
             'intent' => ['required', Rule::enum(SkillIntent::class)],
-            'goal_id' => ['nullable', 'integer'],
+            // Rejects whatever goalId() does not read, so a goal is never dropped silently.
+            'goal_id' => ['nullable', function (string $attribute, mixed $value, Closure $fail): void {
+                if (self::goalId($value) === null) {
+                    $fail('The selected goal is invalid.');
+                }
+            }],
         ];
     }
 
@@ -54,14 +60,14 @@ final class StoreProposalRequest extends FormRequest
      */
     public function goal(): ?Goal
     {
-        $id = $this->input('goal_id');
-        if (! is_int($id) && ! (is_string($id) && ctype_digit($id))) {
+        $id = self::goalId($this->input('goal_id'));
+        if ($id === null) {
             return null;
         }
 
         return $this->goal ??= app(CurrentLearner::class)->require()
             ->goals()
-            ->findOrFail((int) $id);
+            ->findOrFail($id);
     }
 
     public function skillName(): string
@@ -72,5 +78,18 @@ final class StoreProposalRequest extends FormRequest
     public function intent(): SkillIntent
     {
         return SkillIntent::from($this->string('intent')->toString());
+    }
+
+    /**
+     * The id in the one accepted format, the same as the route ids: a positive
+     * whole number without a sign, of at most 18 digits.
+     */
+    private static function goalId(mixed $value): ?int
+    {
+        if (! is_int($value) && ! is_string($value)) {
+            return null;
+        }
+
+        return preg_match('/\A[1-9][0-9]{0,17}\z/', (string) $value) === 1 ? (int) $value : null;
     }
 }

@@ -80,7 +80,7 @@
             <p><a class="btn-link" href="{{ route('goals.create') }}">Set a goal</a> first to practise a proposed skill, then propose it here.</p>
         @endif
 
-        @include('proposals._form', ['intent' => \App\Enums\SkillIntent::Target, 'goalId' => $currentGoal?->id])
+        @include('proposals._form', ['intent' => \App\Enums\SkillIntent::Target, 'goal_id' => $currentGoal?->id])
         @include('proposals._form', ['intent' => \App\Enums\SkillIntent::Known])
     </x-card>
 @endsection

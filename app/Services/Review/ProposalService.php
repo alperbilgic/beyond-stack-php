@@ -19,6 +19,8 @@ use App\Models\Skill;
 use App\Models\SkillProposal;
 use App\Services\Capabilities\CapabilityLibrary;
 use App\Services\Catalog\SkillMatcher;
+use App\Services\Gap\GapService;
+use App\Services\Gap\LearnerEvidence;
 use DomainException;
 use InvalidArgumentException;
 
@@ -29,9 +31,14 @@ use InvalidArgumentException;
  */
 final class ProposalService
 {
+    private const CHANGED = 'This proposal changed since you opened the queue. The queue is reloaded: check it and decide again.';
+
+    private const REQUEST_BASICS = 'http:request-basics';
+
     public function __construct(
         private readonly SkillMatcher $matcher,
         private readonly CapabilityLibrary $library,
+        private readonly GapService $gap,
     ) {}
 
     public function propose(Learner $l, string $name, SkillIntent $i, ?Goal $g = null): SkillProposal|Skill
@@ -67,6 +74,7 @@ final class ProposalService
                     'status' => ProposalStatus::Pending,
                     'resolved_skill_id' => null,
                     'reviewer_reason' => null,
+                    'review_version' => $proposal->review_version + 1,
                 ]);
                 $proposal->save();
             }
@@ -91,14 +99,21 @@ final class ProposalService
         return $proposal->refresh();
     }
 
-    public function approve(SkillProposal $p): Skill
+    /**
+     * $seenVersion and $seenName are the review version and name the reviewer
+     * was shown; a decision on a proposal that changed since then is refused.
+     *
+     * @throws DomainException
+     */
+    public function approve(SkillProposal $p, ?int $seenVersion = null, ?string $seenName = null): Skill
     {
         /** @var Skill $skill */
-        $skill = $p->getConnection()->transaction(function () use ($p): Skill {
+        $skill = $p->getConnection()->transaction(function () use ($p, $seenVersion, $seenName): Skill {
             $proposal = SkillProposal::query()->findOrFail($p->id);
             if (self::proposalStatus($proposal->status) !== ProposalStatus::Pending) {
                 throw new DomainException('Only pending proposals can be approved.');
             }
+            self::ensureUnchanged($proposal, $seenVersion, $seenName);
 
             $skill = $this->matcher->findByName($proposal->proposed_name);
             if ($skill === null) {
@@ -127,17 +142,18 @@ final class ProposalService
         return $skill;
     }
 
-    public function match(SkillProposal $p, Skill $s): void
+    public function match(SkillProposal $p, Skill $s, ?int $seenVersion = null, ?string $seenName = null): void
     {
         if (! $s->is_catalog) {
             throw new InvalidArgumentException('A proposal can only be matched to a catalog skill.');
         }
 
-        $p->getConnection()->transaction(function () use ($p, $s): void {
+        $p->getConnection()->transaction(function () use ($p, $s, $seenVersion, $seenName): void {
             $proposal = SkillProposal::query()->findOrFail($p->id);
             if (self::proposalStatus($proposal->status) !== ProposalStatus::Pending) {
                 throw new DomainException('Only pending proposals can be matched.');
             }
+            self::ensureUnchanged($proposal, $seenVersion, $seenName);
 
             $proposal->fill([
                 'status' => ProposalStatus::Matched,
@@ -152,18 +168,19 @@ final class ProposalService
         $p->refresh();
     }
 
-    public function decline(SkillProposal $p, string $reason): void
+    public function decline(SkillProposal $p, string $reason, ?int $seenVersion = null, ?string $seenName = null): void
     {
         $cleanReason = trim($reason);
         if ($cleanReason === '') {
             throw new InvalidArgumentException('A decline reason is required.');
         }
 
-        $p->getConnection()->transaction(function () use ($p, $cleanReason): void {
+        $p->getConnection()->transaction(function () use ($p, $cleanReason, $seenVersion, $seenName): void {
             $proposal = SkillProposal::query()->findOrFail($p->id);
             if (self::proposalStatus($proposal->status) !== ProposalStatus::Pending) {
                 throw new DomainException('Only pending proposals can be declined.');
             }
+            self::ensureUnchanged($proposal, $seenVersion, $seenName);
 
             $proposal->fill([
                 'status' => ProposalStatus::Declined,
@@ -201,6 +218,7 @@ final class ProposalService
 
             $oldName = $proposal->proposed_name;
             $proposal->proposed_name = $cleanName;
+            $proposal->review_version++;
             $proposal->save();
 
             $intent = self::skillIntent($proposal->intent);
@@ -273,6 +291,75 @@ final class ProposalService
 
             $proposal->delete();
         });
+    }
+
+    /**
+     * The learner's goals with a path whose skill gap an approved or matched
+     * proposal affects, newest first. Each gap is read as a revision preview
+     * would derive it, without writing.
+     *
+     * @return list<Goal>
+     */
+    public function affectedGoals(SkillProposal $p): array
+    {
+        if (! in_array(self::proposalStatus($p->status), [ProposalStatus::Approved, ProposalStatus::Matched], true)) {
+            return [];
+        }
+
+        $skill = $p->resolvedSkill;
+        if ($skill === null) {
+            return [];
+        }
+
+        return array_values(Goal::query()
+            ->where('learner_id', $p->learner_id)
+            ->whereHas('paths')
+            ->orderByDesc('id')
+            ->get()
+            ->filter(fn (Goal $goal): bool => $this->gapUses($goal, $p, $skill))
+            ->all());
+    }
+
+    /**
+     * A requirement in scope is affected when it is on the resolved skill. A
+     * known skill also counts where its name decides the classification: the
+     * HTTP basics, and a custom requirement under the proposed name.
+     */
+    private function gapUses(Goal $goal, SkillProposal $proposal, Skill $skill): bool
+    {
+        $known = self::skillIntent($proposal->intent) === SkillIntent::Known;
+        $showsApis = in_array($skill->name, [...LearnerEvidence::ENDPOINT_FRAMEWORKS, ...LearnerEvidence::API_SKILLS], true);
+        $proposedName = mb_strtolower(trim($proposal->proposed_name));
+
+        foreach ($this->gap->project($goal)->items as $item) {
+            if ($item->status === GapStatus::Excluded) {
+                continue;
+            }
+
+            if ($item->skillId === $skill->id) {
+                return true;
+            }
+
+            if ($known && (
+                ($showsApis && $item->capabilityKey === self::REQUEST_BASICS)
+                || ($item->skillId === null && mb_strtolower(trim((string) $item->customSkillName)) === $proposedName)
+            )) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Called inside a decision's transaction, on the freshly read proposal.
+     */
+    private static function ensureUnchanged(SkillProposal $proposal, ?int $seenVersion, ?string $seenName): void
+    {
+        if (($seenVersion !== null && $proposal->review_version !== $seenVersion)
+            || ($seenName !== null && $proposal->proposed_name !== $seenName)) {
+            throw new DomainException(self::CHANGED);
+        }
     }
 
     private function ensureProposalRequirement(Goal $goal, SkillProposal $proposal): void

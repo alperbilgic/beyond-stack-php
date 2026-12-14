@@ -1,7 +1,7 @@
 {{--
     Proposes a skill the catalog does not list. Include from any page:
-    @include('proposals._form', ['intent' => SkillIntent::Target, 'goalId' => $goal->id])
-    goalId is optional and only used for a learning target.
+    @include('proposals._form', ['intent' => SkillIntent::Target, 'goal_id' => $goal->id])
+    goal_id is optional and only used for a learning target.
 --}}
 @php
     $isTarget = $intent === \App\Enums\SkillIntent::Target;
@@ -11,8 +11,8 @@
 <form method="POST" action="{{ route('proposals.store') }}" class="form-inline">
     @csrf
     <input type="hidden" name="intent" value="{{ $intent->value }}">
-    @if ($isTarget && ($goalId ?? null) !== null)
-        <input type="hidden" name="goal_id" value="{{ $goalId }}">
+    @if ($isTarget && ($goal_id ?? null) !== null)
+        <input type="hidden" name="goal_id" value="{{ $goal_id }}">
     @endif
     <div class="form-field">
         <label for="{{ $fieldId }}">{{ $isTarget ? 'A skill I want to learn' : 'A skill I already know' }}</label>

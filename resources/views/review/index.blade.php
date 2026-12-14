@@ -32,12 +32,14 @@
             <form method="POST" action="{{ route('review.approve', $proposal) }}">
                 @csrf
                 <input type="hidden" name="proposed_name" value="{{ $proposal->proposed_name }}">
+                <input type="hidden" name="review_version" value="{{ $proposal->review_version }}">
                 <button type="submit" class="btn btn-primary">Approve as a new skill</button>
             </form>
 
             <form method="POST" action="{{ route('review.match', $proposal) }}" class="form-inline">
                 @csrf
                 <input type="hidden" name="proposed_name" value="{{ $proposal->proposed_name }}">
+                <input type="hidden" name="review_version" value="{{ $proposal->review_version }}">
                 <div class="form-field">
                     <label for="match-{{ $proposal->id }}">Existing catalog skill</label>
                     <select id="match-{{ $proposal->id }}" name="skill_id" required>
@@ -53,6 +55,7 @@
             <form method="POST" action="{{ route('review.decline', $proposal) }}" class="form-inline">
                 @csrf
                 <input type="hidden" name="proposed_name" value="{{ $proposal->proposed_name }}">
+                <input type="hidden" name="review_version" value="{{ $proposal->review_version }}">
                 <div class="form-field">
                     <label for="reason-{{ $proposal->id }}">Reason for declining</label>
                     <input type="text" id="reason-{{ $proposal->id }}" name="reason" maxlength="500" required>

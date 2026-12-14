@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Enums\ProposalStatus;
+use App\Http\Requests\ApproveProposalRequest;
 use App\Http\Requests\DeclineProposalRequest;
 use App\Http\Requests\MatchProposalRequest;
 use App\Models\Skill;
@@ -14,7 +15,6 @@ use App\Support\CurrentLearner;
 use Closure;
 use DomainException;
 use Illuminate\Http\RedirectResponse;
-use Illuminate\Http\Request;
 use Illuminate\View\View;
 
 /**
@@ -23,8 +23,6 @@ use Illuminate\View\View;
  */
 final class ReviewController extends Controller
 {
-    private const CHANGED = 'This proposal changed since you opened the queue. Check it and decide again.';
-
     public function __construct(
         private readonly ProposalService $proposals,
         private readonly CurrentLearner $currentLearner,
@@ -43,10 +41,10 @@ final class ReviewController extends Controller
         ]);
     }
 
-    public function approve(Request $request, int $proposal): RedirectResponse
+    public function approve(ApproveProposalRequest $request, int $proposal): RedirectResponse
     {
-        return $this->decide($request, $proposal, function (SkillProposal $row): string {
-            $skill = $this->proposals->approve($row);
+        return $this->decide($proposal, function (SkillProposal $row) use ($request): string {
+            $skill = $this->proposals->approve($row, $request->shownVersion(), $request->shownName());
 
             return "Approved: {$skill->name} is now in the catalog.";
         });
@@ -54,9 +52,9 @@ final class ReviewController extends Controller
 
     public function match(MatchProposalRequest $request, int $proposal): RedirectResponse
     {
-        return $this->decide($request, $proposal, function (SkillProposal $row) use ($request): string {
+        return $this->decide($proposal, function (SkillProposal $row) use ($request): string {
             $skill = $request->skill();
-            $this->proposals->match($row, $skill);
+            $this->proposals->match($row, $skill, $request->shownVersion(), $request->shownName());
 
             return "Matched {$row->proposed_name} to {$skill->name}.";
         });
@@ -64,26 +62,22 @@ final class ReviewController extends Controller
 
     public function decline(DeclineProposalRequest $request, int $proposal): RedirectResponse
     {
-        return $this->decide($request, $proposal, function (SkillProposal $row) use ($request): string {
-            $this->proposals->decline($row, $request->reason());
+        return $this->decide($proposal, function (SkillProposal $row) use ($request): string {
+            $this->proposals->decline($row, $request->reason(), $request->shownVersion(), $request->shownName());
 
             return "Declined {$row->proposed_name}.";
         });
     }
 
     /**
-     * Runs one decision on the proposal the reviewer saw. The learner may have
-     * renamed it since the queue was shown, and it may be decided already.
+     * Runs one decision. The service refuses one on a proposal that is decided
+     * already or changed since the queue was shown.
      *
      * @param  Closure(SkillProposal): string  $decision  returns the status message
      */
-    private function decide(Request $request, int $id, Closure $decision): RedirectResponse
+    private function decide(int $id, Closure $decision): RedirectResponse
     {
         $proposal = SkillProposal::query()->findOrFail($id);
-
-        if ($request->input('proposed_name') !== $proposal->proposed_name) {
-            return redirect()->route('review.index')->withErrors(['proposal' => self::CHANGED]);
-        }
 
         try {
             $status = $decision($proposal);

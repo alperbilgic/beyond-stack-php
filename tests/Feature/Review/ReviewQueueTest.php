@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Review;
 
+use App\Enums\GapStatus;
 use App\Enums\GoalStatus;
 use App\Enums\GoalType;
 use App\Enums\ProposalStatus;
@@ -59,11 +60,11 @@ class ReviewQueueTest extends TestCase
         $matched = $this->propose('Laravel framework');
         $declined = $this->propose('Zigbee');
 
-        $this->post(route('review.approve', $approved), ['proposed_name' => 'Htmx'])
+        $this->post(route('review.approve', $approved), $this->shownForm($approved))
             ->assertRedirect(route('review.index'));
-        $this->post(route('review.match', $matched), ['proposed_name' => 'Laravel framework', 'skill_id' => 4])
+        $this->post(route('review.match', $matched), [...$this->shownForm($matched), 'skill_id' => 4])
             ->assertRedirect(route('review.index'));
-        $this->post(route('review.decline', $declined), ['proposed_name' => 'Zigbee', 'reason' => 'Too narrow.'])
+        $this->post(route('review.decline', $declined), [...$this->shownForm($declined), 'reason' => 'Too narrow.'])
             ->assertRedirect(route('review.index'));
 
         $this->assertSame(ProposalStatus::Approved, $approved->refresh()->status);
@@ -76,15 +77,29 @@ class ReviewQueueTest extends TestCase
     public function test_decline_requires_a_reason_and_match_requires_a_catalog_skill(): void
     {
         $proposal = $this->propose('Htmx');
+        $form = $this->shownForm($proposal);
 
-        $this->post(route('review.decline', $proposal), ['proposed_name' => 'Htmx', 'reason' => '   '])
+        $this->post(route('review.decline', $proposal), [...$form, 'reason' => '   '])
             ->assertRedirect(route('review.index'))
             ->assertSessionHasErrors('reason');
-        $this->post(route('review.match', $proposal), ['proposed_name' => 'Htmx', 'skill_id' => ''])
+        $this->post(route('review.match', $proposal), [...$form, 'skill_id' => ''])
             ->assertRedirect(route('review.index'))
             ->assertSessionHasErrors('skill_id');
-        $this->post(route('review.match', $proposal), ['proposed_name' => 'Htmx', 'skill_id' => 999999])
+        $this->post(route('review.match', $proposal), [...$form, 'skill_id' => 999999])
             ->assertSessionHasErrors('skill_id');
+
+        $this->assertSame(ProposalStatus::Pending, $proposal->refresh()->status);
+    }
+
+    public function test_review_actions_require_the_shown_name_and_version(): void
+    {
+        $proposal = $this->propose('Htmx');
+
+        foreach (['review.approve', 'review.match', 'review.decline'] as $route) {
+            $this->post(route($route, $proposal), ['skill_id' => 4, 'reason' => 'No.'])
+                ->assertRedirect(route('review.index'))
+                ->assertSessionHasErrors(['proposed_name', 'review_version']);
+        }
 
         $this->assertSame(ProposalStatus::Pending, $proposal->refresh()->status);
     }
@@ -92,7 +107,8 @@ class ReviewQueueTest extends TestCase
     public function test_repeated_review_action_shows_a_validation_message(): void
     {
         $proposal = $this->propose('Htmx');
-        $this->post(route('review.approve', $proposal), ['proposed_name' => 'Htmx']);
+        $form = $this->shownForm($proposal);
+        $this->post(route('review.approve', $proposal), $form);
         $skills = Skill::query()->count();
 
         foreach ([
@@ -100,7 +116,7 @@ class ReviewQueueTest extends TestCase
             ['review.match', ['skill_id' => 4]],
             ['review.decline', ['reason' => 'Late.']],
         ] as [$route, $input]) {
-            $this->post(route($route, $proposal), ['proposed_name' => 'Htmx', ...$input])
+            $this->post(route($route, $proposal), [...$form, ...$input])
                 ->assertRedirect(route('review.index'))
                 ->assertSessionHasErrors('proposal');
         }
@@ -109,24 +125,29 @@ class ReviewQueueTest extends TestCase
         $this->assertSame($skills, Skill::query()->count());
     }
 
-    public function test_review_of_a_proposal_renamed_since_the_queue_was_opened_changes_nothing(): void
+    public function test_form_from_before_a_reopen_is_rejected_and_a_fresh_one_accepted(): void
     {
         $proposal = $this->propose('Htmx');
+        $stale = $this->shownForm($proposal);
+        app(ProposalService::class)->decline($proposal, 'Not yet.');
+        $this->propose('Htmx');
+
+        $this->assertStaleFormChangesNothing($proposal, $stale);
+
+        $this->post(route('review.approve', $proposal), $this->shownForm($proposal))->assertSessionHasNoErrors();
+        $this->assertSame(ProposalStatus::Approved, $proposal->refresh()->status);
+    }
+
+    public function test_form_from_before_a_rename_is_rejected_even_when_the_name_is_back(): void
+    {
+        $proposal = $this->propose('Htmx');
+        $stale = $this->shownForm($proposal);
+
         app(ProposalService::class)->rename($proposal, 'Alpine');
-        $skills = Skill::query()->count();
+        $this->assertStaleFormChangesNothing($proposal, $stale);
 
-        foreach ([
-            ['review.approve', []],
-            ['review.match', ['skill_id' => 4]],
-            ['review.decline', ['reason' => 'No.']],
-        ] as [$route, $input]) {
-            $this->post(route($route, $proposal), ['proposed_name' => 'Htmx', ...$input])
-                ->assertRedirect(route('review.index'))
-                ->assertSessionHasErrors('proposal');
-        }
-
-        $this->assertSame(ProposalStatus::Pending, $proposal->refresh()->status);
-        $this->assertSame($skills, Skill::query()->count());
+        app(ProposalService::class)->rename($proposal, 'Htmx');
+        $this->assertStaleFormChangesNothing($proposal, $stale);
     }
 
     public function test_learner_sees_status_and_reviewer_reason(): void
@@ -216,7 +237,7 @@ class ReviewQueueTest extends TestCase
 
         $this->get(route('proposals.index'))->assertOk()->assertDontSee($link, false);
 
-        $this->post(route('review.approve', $proposal), ['proposed_name' => 'Htmx']);
+        $this->post(route('review.approve', $proposal), $this->shownForm($proposal));
 
         $this->get(route('proposals.index'))
             ->assertOk()
@@ -224,20 +245,74 @@ class ReviewQueueTest extends TestCase
             ->assertSee($link, false);
     }
 
-    public function test_known_proposal_approval_offers_preview_for_the_current_goal(): void
+    public function test_known_skill_decision_offers_preview_for_every_affected_goal_with_a_path(): void
     {
-        $goal = $this->goal('Build live search with Htmx');
-        $this->propose('Htmx', $goal);
-        $gap = app(GapService::class)->recalculate($goal);
-        app(PathGenerationService::class)->generate($goal, $gap);
-        $known = $this->propose('Alpine', null, SkillIntent::Known);
+        $api = 'Build a Laravel API that lists tasks and accepts a new task.';
+        $first = $this->goalWithPath($api);
+        $second = $this->goalWithPath($api);
+        $unaffected = $this->goalWithPath('Write SQL queries that store tasks in a database');
+        $draft = $this->goal($api);
+        app(GapService::class)->recalculate($draft);
+        $known = $this->propose('Laravel framework', null, SkillIntent::Known);
+        $this->learner->skills()->where('custom_name', 'Laravel framework')->update(['level' => 'work_independently']);
         $this->actingAsLearner();
+        $link = fn (Goal $goal): string => e(route('revision.preview', ['goal' => $goal, 'source' => 'review']));
 
-        app(ProposalService::class)->approve($known);
+        $this->get(route('proposals.index'))->assertDontSee($link($first), false);
+
+        app(ProposalService::class)->match($known, Skill::query()->findOrFail(4));
 
         $this->get(route('proposals.index'))
             ->assertOk()
-            ->assertSee(e(route('revision.preview', ['goal' => $goal, 'source' => 'review'])), false);
+            ->assertSee($link($first), false)
+            ->assertSee($link($second), false)
+            ->assertDontSee($link($unaffected), false)
+            ->assertDontSee($link($draft), false);
+    }
+
+    public function test_known_skill_affects_goals_through_its_name_and_not_through_excluded_requirements(): void
+    {
+        $basics = $this->goalWithPath('Build a Laravel API that lists tasks and accepts a new task.');
+        $custom = $this->goal('Build live search with Htmx');
+        $this->propose('Htmx', $custom);
+        app(PathGenerationService::class)->generate($custom, app(GapService::class)->recalculate($custom));
+
+        $framework = $this->propose('Django framework', null, SkillIntent::Known);
+        app(ProposalService::class)->match($framework, Skill::query()->where('name', 'Django')->sole());
+        $htmx = $this->propose('Htmx', null, SkillIntent::Known);
+        app(ProposalService::class)->approve($htmx);
+
+        // Django decides only whether the HTTP basics carry over; Htmx names the custom requirement.
+        $this->assertSame([$basics->id], $this->affectedGoalIds($framework));
+        $this->assertSame([$custom->id], $this->affectedGoalIds($htmx));
+
+        $basics->requirements()->where('capability_key', 'http:request-basics')->update(['gap_status' => GapStatus::Excluded]);
+
+        $this->assertSame([], $this->affectedGoalIds($framework));
+    }
+
+    public function test_form_partial_reads_the_documented_goal_id_argument(): void
+    {
+        $html = view('proposals._form', ['intent' => SkillIntent::Target, 'goal_id' => 42])->render();
+
+        $this->assertStringContainsString('name="goal_id" value="42"', $html);
+    }
+
+    public function test_goal_id_in_another_format_is_rejected_before_any_write(): void
+    {
+        $goal = $this->goal('Build live search with Htmx');
+        $theirs = Goal::factory()->create(['learner_id' => Learner::factory()->create()->id]);
+        $this->actingAsLearner();
+
+        foreach (['+'.$goal->id, '+'.$theirs->id, (float) $goal->id, true, 'abc', '0', [$goal->id]] as $goalId) {
+            $this->from(route('proposals.index'))
+                ->post(route('proposals.store'), ['name' => 'Htmx', 'intent' => 'target', 'goal_id' => $goalId])
+                ->assertRedirect(route('proposals.index'))
+                ->assertSessionHasErrors('goal_id');
+        }
+
+        $this->assertSame(0, SkillProposal::query()->count());
+        $this->assertSame(0, $this->learner->skills()->count());
     }
 
     public function test_other_learners_proposal_is_404(): void
@@ -321,6 +396,61 @@ class ReviewQueueTest extends TestCase
         $this->actingAsLearner();
 
         $this->get(route('review.index'))->assertSee(route('proposals.index'), false);
+    }
+
+    /**
+     * The hidden fields of the proposal's approve form, as the queue shows it.
+     *
+     * @return array{proposed_name: string, review_version: string}
+     */
+    private function shownForm(SkillProposal $proposal): array
+    {
+        $page = (string) $this->get(route('review.index'))->assertOk()->getContent();
+        $action = preg_quote(route('review.approve', $proposal), '/');
+        $pattern = '/action="'.$action.'".*?name="proposed_name" value="([^"]*)".*?name="review_version" value="(\d+)"/s';
+        $this->assertSame(1, preg_match($pattern, $page, $shown), 'The queue shows an approve form.');
+
+        return ['proposed_name' => html_entity_decode($shown[1]), 'review_version' => $shown[2]];
+    }
+
+    /**
+     * @param  array{proposed_name: string, review_version: string}  $form
+     */
+    private function assertStaleFormChangesNothing(SkillProposal $proposal, array $form): void
+    {
+        $skills = Skill::query()->count();
+
+        foreach ([
+            ['review.approve', []],
+            ['review.match', ['skill_id' => 4]],
+            ['review.decline', ['reason' => 'No.']],
+        ] as [$route, $input]) {
+            $this->post(route($route, $proposal), [...$form, ...$input])
+                ->assertRedirect(route('review.index'))
+                ->assertSessionHasErrors(['proposal' => 'This proposal changed since you opened the queue. The queue is reloaded: check it and decide again.']);
+        }
+
+        $this->assertSame(ProposalStatus::Pending, $proposal->refresh()->status);
+        $this->assertSame($skills, Skill::query()->count());
+    }
+
+    /**
+     * @return list<int>
+     */
+    private function affectedGoalIds(SkillProposal $proposal): array
+    {
+        return array_map(
+            fn (Goal $goal): int => $goal->id,
+            app(ProposalService::class)->affectedGoals($proposal->refresh()),
+        );
+    }
+
+    private function goalWithPath(string $outcome): Goal
+    {
+        $goal = $this->goal($outcome);
+        app(PathGenerationService::class)->generate($goal, app(GapService::class)->recalculate($goal));
+
+        return $goal;
     }
 
     private function actingAsLearner(): void
