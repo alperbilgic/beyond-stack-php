@@ -1,2 +1,105 @@
-# Schedule for V2 UX, Guided Path & Design System pass.
-# Populated by the Fleet planner from docs/v2-ux-spec.md.
+# Drafted by `fleet draft` from the plans. Every task is one row in the
+# earliest step its Consumes lines allow and where it shares no file or hot area with a row of that step, all on the default model.
+# Next: pick a model per row, merge small tasks that touch the same files
+# (tasks = [4, 5]), mark security rows (security = true) and the rows
+# that close a plan (exit = true), then run `fleet validate`.
+
+# ------------------------------------------------------------ Step 1
+
+# Task 1: V2-1: Design system, layout shell, journey bar and shared components (consumes nothing)
+[[row]]
+step = 1
+plan = "SHELL"
+tasks = [1]
+model = "sonnet"
+key = "shell-t1"
+reviewer = "gpt"
+review_skill = "none"  # D14: code-review exists only in Claude Code
+
+# Task 1: V2-2: Guided step instructions pipeline, target-first rationales and revision continuity (consumes nothing)
+[[row]]
+step = 1
+plan = "GUIDE"
+tasks = [1]
+model = "opus"  # D24: hardest backend row
+key = "guide-t1"
+security = true  # LLM prompt + untrusted-input validation, CV privacy (D2, D5)
+reviewer = "gpt"
+review_skill = "none"  # D14: code-review exists only in Claude Code
+
+# Task 1: V2-3: Pre-selected known/target skills and searchable goal picker (consumes nothing)
+[[row]]
+step = 1
+plan = "PICK"
+tasks = [1]
+model = "sonnet"
+key = "pick-t1"
+reviewer = "gpt"
+review_skill = "none"  # D14: code-review exists only in Claude Code
+
+# ------------------------------------------------------------ Step 2
+
+# Task 1: V2-4a: Guided path stepper and revision preview (consumes GUIDE T1, SHELL T1)
+[[row]]
+step = 2
+plan = "PAGES"
+tasks = [1]
+model = "sonnet"
+key = "pages-t1"
+reviewer = "gpt"
+review_skill = "none"  # D14: code-review exists only in Claude Code
+
+# Task 2: V2-4b: Target-first dashboard and learner list (consumes SHELL T1)
+[[row]]
+step = 2
+plan = "PAGES"
+tasks = [2]
+model = "sonnet"
+key = "pages-t2"
+reviewer = "gpt"
+review_skill = "none"  # D14: code-review exists only in Claude Code
+
+# Task 3: V2-4c: Target-first gap page (consumes SHELL T1)
+[[row]]
+step = 2
+plan = "PAGES"
+tasks = [3]
+model = "sonnet"
+key = "pages-t3"
+reviewer = "gpt"
+review_skill = "none"  # D14: code-review exists only in Claude Code
+
+# Task 4: V2-4d: Profile, goal, review and proposal page polish (consumes SHELL T1)
+[[row]]
+step = 2
+plan = "PAGES"
+tasks = [4]
+model = "sonnet"
+key = "pages-t4"
+reviewer = "gpt"
+review_skill = "none"  # D14: code-review exists only in Claude Code
+
+# ------------------------------------------------------------ Step 3
+
+# Task 1: V2-5: V2 acceptance suite, worklog wrap-up and submission audit (consumes GUIDE T1, PAGES T1, PAGES T2, PAGES T3, PAGES T4, PICK T1, SHELL T1)
+[[row]]
+step = 3
+plan = "V2ACC"
+tasks = [1]
+model = "sonnet"
+key = "v2acc-t1"
+reviewer = "gpt"
+review_skill = "none"  # D14: code-review exists only in Claude Code
+
+# ------------------------------------------------------------ Steps (D24, D25)
+[[step]]
+n = 1
+orchestrator = "sonnet"
+
+[[step]]
+n = 2
+orchestrator = "sonnet"
+
+[[step]]
+n = 3
+orchestrator = "sonnet"

@@ -9,7 +9,12 @@ worktrees = "../beyond-stack-php-v2-worktrees"
 data = "~/.fleet/beyond-stack-php-v2"
 
 [plans]
-# Filled in by the V2 Fleet planner from docs/v2-ux-spec.md.
+# V2 plans from docs/v2-ux-spec.md, in closing order (D22, D23).
+SHELL = "docs/plans/v2-shell.md"
+GUIDE = "docs/plans/v2-guide.md"
+PICK = "docs/plans/v2-pick.md"
+PAGES = "docs/plans/v2-pages.md"
+V2ACC = "docs/plans/v2-accept.md"
 
 [pr]
 publish = "task"
@@ -51,7 +56,7 @@ escalate = "opus"
 
 [agents]
 # fable and astra: consultation only (owner's standing rule), never a row's default.
-allowed = ["opus", "sonnet", "gpt", "agy-neon", "fable", "astra"]
+allowed = ["opus", "sonnet", "gpt", "fable", "astra"]  # D24
 
 [consult]
 top = ["codex", "claude"]

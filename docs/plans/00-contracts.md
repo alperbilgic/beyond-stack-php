@@ -172,3 +172,20 @@ The layout is `resources/views/layouts/app.blade.php`: `@yield('title')`, `@yiel
 Anonymous components: `<x-alert type="info|warning|error">`, `<x-badge tone="success|warning|muted|info">`, `<x-card title="">`.
 
 CSS classes in `public/css/app.css`: `.container .stack .grid .card .btn .btn-primary .btn-secondary .btn-link .badge .alert .table .form-field .form-inline .muted .diff-added .diff-removed .diff-revised .diff-retained .progress .progress-bar .step .step-completed .step-next`.
+
+## V2 contracts — `docs/v2-ux-spec.md` (D22, D23)
+
+Plans: SHELL (V2-1), GUIDE (V2-2), PICK (V2-3), PAGES Tasks 1–4 (V2-4a–d), V2ACC (V2-5). Every V1 name above stays valid.
+
+- `learning_steps.instructions`: nullable JSON, migration `2026_12_20_000300_add_instructions_to_learning_steps_table.php` (GUIDE).
+- `LearningStep::instructionList(): list<string>` (trimmed nonblank strings, `[]` for null) and `LearningStep::instructionsDigest(): string` (first 12 hex chars of sha256 of the JSON list) (GUIDE).
+- `PlannedStep(string $outcomeKey, string $skillLabel, string $title, string $exercise, string $rationale, int $estimatedMinutes, string $completionCriterion, ?int $goalRequirementId, bool $isOptional = false, array $instructions = [])`; `toArray()` key `instructions`, `fromArray()` defaults to `[]` (GUIDE).
+- `ExerciseTemplate(ExerciseVariant $variant, string $title, string $exercise, string $completionCriterion, int $minutes, string $rationale, array $instructions = [])` (GUIDE).
+- New step instructions: 3–5 trimmed, nonblank, unnumbered strings. LLM wire key `instructions`; anything else is `InvalidResponse` (GUIDE).
+- `RevisionController::describe()` rows gain `instructionsChanged: bool` (GUIDE).
+- `Tests\Support\FakeLlmClient::steps(PlannedStep ...$steps): PersonalizedPathResult` (GUIDE).
+- `<x-progress-bar :completed :total :remaining-minutes label>` and `<x-journey-bar>` (`App\View\Components\JourneyBar`); journey labels exactly `1. Profile`, `2. Goal`, `3. Skill Gap`, `4. Learning Path`, current stage `aria-current="step"` (SHELL).
+- CSS tokens `--bg-canvas --bg-surface --bg-subtle --border --border-strong --ink-primary --ink-secondary --ink-muted --shadow-sm --shadow-md --radius-sm --radius-md --radius-lg --radius-pill`, V1 `--color-*`, `--radius`, `--space` aliases kept; added classes `.page-header .hero .pill .callout .callout-success .stepper .stepper-item .is-done .is-active .journey-bar .num .sr-only` and badge tones `primary`, `danger`, alert type `success` (SHELL).
+- `/goals/new` catalog form marker `<input type="hidden" name="goal_form" value="catalog">`; view data `profileKnownSkillIds`, `profileTargetSkillIds`, `profileSkillIds`; badge text `From profile`; search placeholder `Filter skills by name...`; filters `All`, `From profile`, `To learn` (PICK).
+- Path page hooks inside `#next-exercise`: `data-step-mission`, `data-step-instructions` (on the `<ol>`), `data-step-criterion`, `data-step-rationale`, `data-step-complete-form`; checklist key `data-checklist-key="{learnerId}:{pathId}:{stepId}:{digest}"`, storage key prefix `bs-checklist:` (PAGES Task 1).
+- Home view data `progressSummary`, `targetSkillLabels`, `topKnownSkillLabels` (PAGES Task 2). Gap page section ids `#learning-target-summary`, `#gap-to-practice`, `#gap-needs-clarification`, `#gap-covered`, `#gap-out-of-scope` (PAGES Task 3).
