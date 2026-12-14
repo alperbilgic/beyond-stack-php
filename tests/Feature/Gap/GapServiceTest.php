@@ -50,7 +50,7 @@ class GapServiceTest extends TestCase
         $basics = $this->item($report, 'http:request-basics');
         $this->assertSame(GapStatus::CarriesOver, $basics->status);
         $this->assertStringContainsString('Django', (string) $basics->skipReason);
-        $this->assertStringContainsString('Built REST endpoints with Django REST framework', (string) $basics->evidence);
+        $this->assertSame('Your Django note says "Built REST endpoints with Django REST framework"', $basics->evidence);
         $this->assertNull($basics->clarificationQuestion);
 
         $this->assertSame(GapStatus::NeedsPractice, $this->item($report, 'laravel:list-endpoint')->status);
@@ -82,7 +82,7 @@ class GapServiceTest extends TestCase
         $basics = $this->item($report, 'http:request-basics');
         $this->assertSame(GapStatus::NeedsPractice, $basics->status);
         $this->assertNull($basics->clarificationQuestion);
-        $this->assertSame('Consumed REST APIs from the frontend', $basics->evidence);
+        $this->assertSame('Your REST API note says "Consumed REST APIs from the frontend"', $basics->evidence);
         $this->assertFalse(app(LearnerEvidence::class)->hasBuiltEndpoints($consumer));
         $this->assertTrue(app(LearnerEvidence::class)->hasBuiltEndpoints($this->seeded('django-api-builder')));
     }
@@ -141,7 +141,7 @@ class GapServiceTest extends TestCase
         $this->assertSame('The outcome stores tasks in a relational database and queries them with SQL.', $sql->reason);
         $this->assertSame(GapStatus::CarriesOver, $sql->status);
         $this->assertSame('SQL', $sql->skillLabel);
-        $this->assertSame('Wrote SQL queries and migrations', $sql->evidence);
+        $this->assertSame('Your SQL note says "Wrote SQL queries and migrations"', $sql->evidence);
         $this->assertStringContainsString('SQL', (string) $sql->skipReason);
         $this->assertFalse($sql->isEssential);
     }
@@ -215,6 +215,8 @@ class GapServiceTest extends TestCase
         $this->assertSame('Docker', $docker->skillLabel);
         $this->assertSame(GapStatus::NeedsPractice, $docker->status);
         $this->assertSame('The goal names Docker as a skill to learn.', $docker->reason);
+        $this->assertFalse($docker->hasCatalogRelationships, 'Docker has no parent and no children in the catalog.');
+        $this->assertTrue($this->item($report, 'laravel:list-endpoint')->hasCatalogRelationships);
         $this->assertSame(
             RequirementSource::Target,
             $goal->requirements()->where('capability_key', 'skill:docker')->firstOrFail()->source,
@@ -222,6 +224,20 @@ class GapServiceTest extends TestCase
 
         $this->assertNull($report->byKey('skill:laravel'), 'Laravel is covered by the outcome capabilities.');
         $this->assertNotNull($report->byKey('laravel:list-endpoint'));
+        $this->assertTrue($goal->requirements()->where('capability_key', 'skill:laravel')->exists());
+
+        $goal->update(['agreed_outcome' => 'Build a homepage that greets visitors.']);
+        $edited = $this->service()->recalculate($goal);
+
+        $laravel = $this->item($edited, 'skill:laravel');
+        $this->assertSame($this->skillId('Laravel'), $laravel->skillId);
+        $this->assertSame(GapStatus::NeedsPractice, $laravel->status);
+        $this->assertSame(
+            RequirementSource::Target,
+            $goal->requirements()->where('capability_key', 'skill:laravel')->firstOrFail()->source,
+        );
+        $this->assertNull($edited->byKey('laravel:list-endpoint'));
+        $this->assertNotNull($edited->byKey('skill:docker'));
     }
 
     public function test_custom_pending_target_has_no_relationships(): void
@@ -253,6 +269,43 @@ class GapServiceTest extends TestCase
         $this->assertTrue($this->item($this->service()->report($goal), 'laravel:list-endpoint')->hasCatalogRelationships);
     }
 
+    public function test_approved_proposal_target_keeps_its_key(): void
+    {
+        $learner = Learner::factory()->create();
+        $goal = $this->goalFor($learner, self::TASK_API);
+        $proposal = SkillProposal::factory()->create(['learner_id' => $learner->id, 'proposed_name' => 'Htmx']);
+        $requirement = GoalRequirement::query()->create([
+            'goal_id' => $goal->id,
+            'skill_id' => null,
+            'skill_proposal_id' => $proposal->id,
+            'custom_skill_name' => 'Htmx',
+            'capability_key' => 'custom:htmx',
+            'source' => RequirementSource::Target,
+            'required_level' => SkillLevel::WorkIndependently,
+            'reason' => 'The stated outcome needs Htmx.',
+            'gap_status' => GapStatus::NeedsPractice,
+            'is_essential' => true,
+        ]);
+        $this->service()->recalculate($goal);
+
+        $approved = Skill::query()->create([
+            'id' => (int) Skill::query()->max('id') + 1,
+            'name' => 'Htmx',
+            'parent_id' => null,
+            'is_catalog' => true,
+        ]);
+        $requirement->refresh()->update(['skill_id' => $approved->id, 'custom_skill_name' => null]);
+
+        $report = $this->service()->recalculate($goal);
+
+        $htmx = $this->item($report, 'custom:htmx');
+        $this->assertSame($approved->id, $htmx->skillId);
+        $this->assertSame('Htmx', $htmx->skillLabel);
+        $this->assertNull($report->byKey('skill:htmx'));
+        $this->assertSame($requirement->id, $htmx->requirementId);
+        $this->assertSame('custom:htmx', $requirement->refresh()->capability_key);
+    }
+
     public function test_fully_covered_outcome(): void
     {
         $learner = Learner::factory()->create();
@@ -269,6 +322,26 @@ class GapServiceTest extends TestCase
         $this->assertStringContainsString('Laravel', $evidence);
         $this->assertStringContainsString('Built a task tracker API with Laravel', $evidence);
         $this->assertCount(count(array_unique($report->coverageEvidence)), $report->coverageEvidence);
+    }
+
+    public function test_report_follows_a_profile_correction_after_full_coverage(): void
+    {
+        $learner = Learner::factory()->create();
+        $laravel = $this->knows($learner, 'Laravel', SkillLevel::WorkIndependently, 'Built a task tracker API with Laravel');
+        $this->knows($learner, 'REST API', SkillLevel::WorkIndependently, 'Implemented REST endpoints for a booking app');
+        $goal = $this->goalFor($learner, self::TASK_API);
+        $this->assertTrue($this->service()->recalculate($goal)->fullyCovered);
+        $stored = GoalRequirement::query()->orderBy('id')->get()->toArray();
+
+        $laravel->update(['level' => SkillLevel::FollowExample]);
+        $report = $this->service()->report($goal);
+
+        $this->assertFalse($report->fullyCovered);
+        $this->assertSame([], $report->coverageEvidence);
+        $list = $this->item($report, 'laravel:list-endpoint');
+        $this->assertSame(GapStatus::NeedsPractice, $list->status);
+        $this->assertNull($list->skipReason);
+        $this->assertSame($stored, GoalRequirement::query()->orderBy('id')->get()->toArray());
     }
 
     public function test_report_reads_without_writing(): void
@@ -290,7 +363,8 @@ class GapServiceTest extends TestCase
 
         $this->assertSame($before, GoalRequirement::query()->orderBy('id')->get()->toArray());
         $this->assertSame($calculated->keys(), $read->keys());
-        $this->assertSame(GapStatus::NeedsPractice, $this->item($read, 'laravel:list-endpoint')->status);
+        $this->assertSame(GapStatus::NeedsPractice, $this->item($calculated, 'laravel:list-endpoint')->status);
+        $this->assertSame(GapStatus::CarriesOver, $this->item($read, 'laravel:list-endpoint')->status);
         $this->assertSame($goal->id, $read->goalId);
     }
 

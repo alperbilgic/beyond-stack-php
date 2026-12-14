@@ -17,14 +17,15 @@ use App\Models\LearnerSkill;
 use App\Models\Skill;
 use App\Services\Capabilities\Capability;
 use App\Services\Capabilities\CapabilityLibrary;
+use App\Services\Catalog\SkillGraphService;
 use App\Services\Catalog\SkillMatcher;
-use App\Services\Path\BasicPathGenerator;
 use Illuminate\Support\Facades\DB;
 
 /**
  * Derives a goal's requirements from its agreed outcome and target skills,
  * classifies each against the learner's evidence (decision D4) and persists
- * them as goal_requirements, keeping the learner's edits.
+ * them as goal_requirements, keeping the learner's edits. A report always
+ * classifies against the current profile; only recalculate writes.
  *
  * @phpstan-type Profile array{bySkillId: array<int, LearnerSkill>, byLabel: array<string, LearnerSkill>, endpoint: ?LearnerSkill, api: ?LearnerSkill}
  * @phpstan-type Assessment array{status: GapStatus, evidence: ?string, skipReason: ?string, question: ?string, support: ?LearnerSkill}
@@ -38,7 +39,7 @@ final class GapService
 
     public const ANSWER_NO = 'no';
 
-    public const ANSWER_SKIPPED = BasicPathGenerator::SKIPPED_ANSWER;
+    public const ANSWER_SKIPPED = 'skipped';
 
     private const REQUEST_BASICS = 'http:request-basics';
 
@@ -51,6 +52,7 @@ final class GapService
         private readonly CapabilityLibrary $library,
         private readonly SkillMatcher $matcher,
         private readonly LearnerEvidence $learnerEvidence,
+        private readonly SkillGraphService $graph,
     ) {}
 
     /**
@@ -76,34 +78,42 @@ final class GapService
     }
 
     /**
-     * Reads the persisted requirements without writing anything.
+     * Reads the persisted requirements and classifies them against the
+     * learner's current profile without writing anything. Stored learner
+     * edits (exclusions and clarification answers) still apply. A target the
+     * current outcome already covers is not listed on its own.
      */
     public function report(Goal $goal): GapReport
     {
         $profile = $this->profile($this->learnerOf($goal));
+        $covered = $this->coveredSkillIds((string) $goal->agreed_outcome);
         $rows = $goal->requirements()->with(['skill', 'proposal'])->orderBy('id')->get()->values()->all();
 
         $items = [];
         $supports = [];
         foreach ($this->inLibraryOrder($rows) as $row) {
+            if ($this->isCoveredTarget($row, $covered)) {
+                continue;
+            }
+
             $assessment = $this->assess($row->capability_key, $row->skill_id, $row->custom_skill_name, self::requiredLevel($row->required_level), $row->clarification_answer, $profile);
-            $item = new GapItem(
+            $excluded = self::gapStatus($row->gap_status) === GapStatus::Excluded;
+            $items[] = new GapItem(
                 capabilityKey: $row->capability_key,
                 skillId: $row->skill_id,
                 customSkillName: $row->custom_skill_name,
                 skillLabel: $this->labelOf($row),
                 requiredLevel: self::requiredLevel($row->required_level),
                 reason: $row->reason,
-                status: self::gapStatus($row->gap_status),
+                status: $excluded ? GapStatus::Excluded : $assessment['status'],
                 evidence: $assessment['evidence'],
-                skipReason: $row->skip_reason,
-                clarificationQuestion: $row->clarification_question,
+                skipReason: $excluded ? $row->skip_reason : $assessment['skipReason'],
+                clarificationQuestion: $excluded ? $row->clarification_question : $assessment['question'],
                 clarificationAnswer: $row->clarification_answer,
                 isEssential: $row->is_essential,
                 requirementId: $row->id,
-                hasCatalogRelationships: $row->skill_id !== null,
+                hasCatalogRelationships: $row->skill !== null && $this->graph->hasRelationships($row->skill),
             );
-            $items[] = $item;
             $supports[] = $assessment['support'];
         }
 
@@ -121,7 +131,9 @@ final class GapService
 
     /**
      * The requirements the goal should have: the outcome's capabilities, then
-     * the learner's target and added rows that the outcome does not cover.
+     * the learner's target and added rows. A target the outcome covers is
+     * kept (the report hides it while the outcome covers it), so editing the
+     * outcome later never loses it.
      *
      * @param  list<GoalRequirement>  $existing
      * @return list<PlanEntry>
@@ -135,15 +147,7 @@ final class GapService
 
         $entries = [];
         $used = [];
-        $coveredSkillIds = [];
         foreach ($this->library->matchOutcome($outcome) as $capability) {
-            foreach ($capability->catalogSkillNames as $name) {
-                $skill = $this->skillNamed($name);
-                if ($skill !== null) {
-                    $coveredSkillIds[$skill->id] = true;
-                }
-            }
-
             $row = $byKey[$capability->key] ?? null;
             if ($row !== null) {
                 $used[$row->id] = true;
@@ -163,7 +167,7 @@ final class GapService
                 continue;
             }
 
-            $entry = $this->targetEntry($row, $outcome, $coveredSkillIds);
+            $entry = $this->targetEntry($row, $outcome);
             if ($entry !== null && ! isset($entries[$entry['capability']->key])) {
                 $entries[$entry['capability']->key] = $entry;
             }
@@ -174,13 +178,13 @@ final class GapService
 
     /**
      * A Target or Added row's capability: its curated capability when it
-     * names one, else a generic capability for its catalog skill (dropped
-     * for a target the outcome already covers), else a custom capability.
+     * names one, else a generic capability for its catalog skill, else a
+     * custom capability. A non-curated row keeps its stored key, so a custom
+     * target relinked to an approved skill keeps its outcome key.
      *
-     * @param  array<int, true>  $coveredSkillIds
      * @return PlanEntry|null
      */
-    private function targetEntry(GoalRequirement $row, string $outcome, array $coveredSkillIds): ?array
+    private function targetEntry(GoalRequirement $row, string $outcome): ?array
     {
         if ($this->library->has($row->capability_key)) {
             $capability = $this->library->get($row->capability_key);
@@ -196,12 +200,8 @@ final class GapService
         }
 
         if ($row->skill !== null) {
-            if (self::source($row->source) === RequirementSource::Target && isset($coveredSkillIds[$row->skill->id])) {
-                return null;
-            }
-
             return [
-                'capability' => $this->library->genericFor($row->skill->name),
+                'capability' => $this->keyed($this->library->genericFor($row->skill->name), $row->capability_key),
                 'row' => $row,
                 'source' => self::source($row->source),
                 'skillId' => $row->skill->id,
@@ -215,12 +215,69 @@ final class GapService
         }
 
         return [
-            'capability' => $this->library->customFor($name, $outcome),
+            'capability' => $this->keyed($this->library->customFor($name, $outcome), $row->capability_key),
             'row' => $row,
             'source' => self::source($row->source),
             'skillId' => null,
             'customName' => $name,
         ];
+    }
+
+    /**
+     * The capability under the requirement's stored key, when it has one.
+     */
+    private function keyed(Capability $capability, string $storedKey): Capability
+    {
+        if (trim($storedKey) === '' || $storedKey === $capability->key) {
+            return $capability;
+        }
+
+        return new Capability(
+            key: $storedKey,
+            title: $capability->title,
+            keywords: $capability->keywords,
+            catalogSkillNames: $capability->catalogSkillNames,
+            customSkillName: $capability->customSkillName,
+            requiredLevel: $capability->requiredLevel,
+            reason: $capability->reason,
+            essential: $capability->essential,
+            prerequisiteKeys: $capability->prerequisiteKeys,
+            exercises: $capability->exercises,
+        );
+    }
+
+    /**
+     * Ids of the catalog skills the outcome's capabilities name.
+     *
+     * @return array<int, true>
+     */
+    private function coveredSkillIds(string $outcome): array
+    {
+        $covered = [];
+        foreach ($this->library->matchOutcome($outcome) as $capability) {
+            foreach ($capability->catalogSkillNames as $name) {
+                $skill = $this->skillNamed($name);
+                if ($skill !== null) {
+                    $covered[$skill->id] = true;
+                }
+            }
+        }
+
+        return $covered;
+    }
+
+    /**
+     * A selected target skill whose generic item would repeat a skill the
+     * outcome's capabilities already practise.
+     *
+     * @param  array<int, true>  $covered
+     */
+    private function isCoveredTarget(GoalRequirement $row, array $covered): bool
+    {
+        return self::source($row->source) === RequirementSource::Target
+            && $row->skill_id !== null
+            && isset($covered[$row->skill_id])
+            && ! $this->library->has($row->capability_key);
     }
 
     /**
@@ -284,7 +341,7 @@ final class GapService
             return $this->carried($known);
         }
 
-        return $this->assessment(GapStatus::NeedsPractice, $known?->evidence_note);
+        return $this->assessment(GapStatus::NeedsPractice, $this->noteClause($known));
     }
 
     /**
@@ -315,11 +372,11 @@ final class GapService
         }
 
         if ($answer === self::ANSWER_NO) {
-            return $this->assessment(GapStatus::NeedsPractice, $api?->evidence_note, self::CLARIFICATION_QUESTION);
+            return $this->assessment(GapStatus::NeedsPractice, $this->noteClause($api), self::CLARIFICATION_QUESTION);
         }
 
         if ($answer === self::ANSWER_SKIPPED) {
-            return $this->assessment(GapStatus::Uncertain, $api?->evidence_note, self::CLARIFICATION_QUESTION);
+            return $this->assessment(GapStatus::Uncertain, $this->noteClause($api), self::CLARIFICATION_QUESTION);
         }
 
         if ($endpoint !== null) {
@@ -330,7 +387,7 @@ final class GapService
             return $this->assessment(GapStatus::Uncertain, null, self::CLARIFICATION_QUESTION);
         }
 
-        return $this->assessment(GapStatus::NeedsPractice, $api?->evidence_note);
+        return $this->assessment(GapStatus::NeedsPractice, $this->noteClause($api));
     }
 
     /**
@@ -343,7 +400,7 @@ final class GapService
         return [
             'status' => GapStatus::CarriesOver,
             'evidence' => $clause,
-            'skipReason' => "Your {$support->label()} experience covers this: {$clause}.",
+            'skipReason' => "{$clause}, so this carries over.",
             'question' => null,
             'support' => $support,
         ];
@@ -354,8 +411,6 @@ final class GapService
      */
     private function assessment(GapStatus $status, ?string $evidence, ?string $question = null): array
     {
-        $evidence = $evidence !== null && trim($evidence) !== '' ? trim($evidence) : null;
-
         return [
             'status' => $status,
             'evidence' => $evidence,
@@ -366,13 +421,23 @@ final class GapService
     }
 
     /**
-     * The learner's note, readable as a clause, else the stated level.
+     * A complete clause for the learner's evidence: their note, quoted and
+     * attributed, else the level they stated.
      */
     private function evidenceClause(LearnerSkill $skill): string
     {
-        $note = rtrim(trim((string) $skill->evidence_note), '. ');
+        return $this->noteClause($skill)
+            ?? "You listed {$skill->label()} as \"".LearnerEvidence::levelOf($skill->level)->label().'"';
+    }
 
-        return $note !== '' ? $note : "You listed {$skill->label()} as \"".LearnerEvidence::levelOf($skill->level)->label().'"';
+    /**
+     * The learner's note quoted verbatim in a clause, or null without a note.
+     */
+    private function noteClause(?LearnerSkill $skill): ?string
+    {
+        $note = trim((string) $skill?->evidence_note);
+
+        return $skill !== null && $note !== '' ? "Your {$skill->label()} note says \"{$note}\"" : null;
     }
 
     /**
