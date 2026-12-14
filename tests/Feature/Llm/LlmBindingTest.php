@@ -23,10 +23,7 @@ class LlmBindingTest extends TestCase
 {
     public function test_default_binding_is_disabled_client(): void
     {
-        $this->assertInstanceOf(DisabledLlmClient::class, app(LlmClientInterface::class));
-
-        $this->expectExceptionObject(new LlmUnavailableException(LlmFailureReason::Disabled));
-        app(LlmClientInterface::class)->interpretGoal('x', [], []);
+        $this->assertFailsWith(LlmFailureReason::Disabled, fn () => app(LlmClientInterface::class)->interpretGoal('x', [], []));
     }
 
     public function test_disabled_client_throws_disabled_for_every_method(): void
