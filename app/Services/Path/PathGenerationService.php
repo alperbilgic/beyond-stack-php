@@ -1,0 +1,155 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\Path;
+
+use App\Data\GapReport;
+use App\Data\GoalContext;
+use App\Data\LearnerContext;
+use App\Data\LearnerSkillSnapshot;
+use App\Data\PersonalizedPathResult;
+use App\Enums\GoalType;
+use App\Enums\PathGenerationMode;
+use App\Enums\PathStatus;
+use App\Enums\SkillIntent;
+use App\Enums\SkillLevel;
+use App\Enums\StepStatus;
+use App\Models\Goal;
+use App\Models\LearnerSkill;
+use App\Models\LearningPath;
+use App\Services\Llm\LlmClientInterface;
+use App\Services\Llm\LlmUnavailableException;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Turns a confirmed gap into a learning path: the LLM first, then strict
+ * validation, then the basic path on any failure, then persistence.
+ */
+final class PathGenerationService
+{
+    public function __construct(
+        private readonly LlmClientInterface $llm,
+        private readonly BasicPathGenerator $basic,
+        private readonly PlannedStepValidator $validator,
+    ) {}
+
+    /**
+     * The path the goal would get now. Never persists anything.
+     */
+    public function candidate(Goal $g, GapReport $gap): PersonalizedPathResult
+    {
+        $learner = $this->learnerContext($g);
+        $goal = $this->goalContext($g);
+
+        try {
+            $result = $this->llm->personalizePath($learner, $goal, $gap);
+            $this->validator->validate($result, $gap);
+
+            return new PersonalizedPathResult($result->steps, PathGenerationMode::Personalized, null);
+        } catch (LlmUnavailableException $e) {
+            return $this->basic->generate($gap, $goal, $learner, $e->reason);
+        }
+    }
+
+    /**
+     * Persists the goal's path in one transaction. A goal has one active
+     * path: when it exists, it is returned unchanged.
+     */
+    public function generate(Goal $g, GapReport $gap): LearningPath
+    {
+        $existing = $g->activePath();
+        if ($existing !== null) {
+            return $existing;
+        }
+
+        $candidate = $this->candidate($g, $gap);
+
+        return DB::transaction(function () use ($g, $candidate): LearningPath {
+            $existing = $g->activePath();
+            if ($existing !== null) {
+                return $existing;
+            }
+
+            $total = 0;
+            foreach ($candidate->steps as $step) {
+                $total += $step->estimatedMinutes;
+            }
+
+            $path = $g->paths()->create([
+                'generation_mode' => $candidate->mode,
+                'fallback_reason' => $candidate->fallbackReason?->value,
+                'total_estimated_minutes' => $total,
+                'status' => PathStatus::Active,
+            ]);
+
+            foreach ($candidate->steps as $index => $step) {
+                $path->steps()->create([
+                    'goal_requirement_id' => $step->goalRequirementId,
+                    'outcome_key' => $step->outcomeKey,
+                    'skill_label' => $step->skillLabel,
+                    'title' => $step->title,
+                    'exercise' => $step->exercise,
+                    'rationale' => $step->rationale,
+                    'estimated_minutes' => $step->estimatedMinutes,
+                    'completion_criterion' => $step->completionCriterion,
+                    'status' => StepStatus::Pending,
+                    'sort_order' => $index + 1,
+                    'completed_at' => null,
+                    'is_optional' => $step->isOptional,
+                ]);
+            }
+
+            return $path;
+        });
+    }
+
+    private function learnerContext(Goal $g): LearnerContext
+    {
+        $learner = $g->learner()->firstOrFail();
+        $skills = $learner->skills()->with('skill')->orderBy('id')->get()
+            ->map(fn (LearnerSkill $s): LearnerSkillSnapshot => new LearnerSkillSnapshot(
+                $s->skill_id,
+                $s->label(),
+                self::level($s->level),
+                self::intent($s->intent),
+                $s->evidence_note,
+            ))
+            ->values()
+            ->all();
+
+        return new LearnerContext($learner->id, $learner->display_name, $learner->experience_summary, $skills);
+    }
+
+    private function goalContext(Goal $g): GoalContext
+    {
+        return new GoalContext(
+            $g->id,
+            $g->raw_input,
+            $g->agreed_outcome ?? $g->raw_input,
+            self::goalType($g->goal_type),
+            $g->scope_notes,
+        );
+    }
+
+    /*
+     * The models cast these columns to enums, but Larastan types them from
+     * the migrations (string) because phpstan.neon does not enable
+     * parseModelCastsMethod. These accept either form.
+     */
+
+    private static function level(mixed $value): SkillLevel
+    {
+        return $value instanceof SkillLevel ? $value : SkillLevel::from((string) $value);
+    }
+
+    private static function intent(mixed $value): SkillIntent
+    {
+        return $value instanceof SkillIntent ? $value : SkillIntent::from((string) $value);
+    }
+
+    private static function goalType(mixed $value): GoalType
+    {
+        return $value instanceof GoalType ? $value : GoalType::from((string) $value);
+    }
+}
