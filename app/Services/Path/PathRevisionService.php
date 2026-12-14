@@ -14,34 +14,61 @@ use App\Enums\StepStatus;
 use App\Models\Goal;
 use App\Models\LearningPath;
 use App\Models\LearningStep;
+use DomainException;
+use Illuminate\Contracts\Database\ConcurrencyErrorDetector;
+use Illuminate\Database\Connection;
 use InvalidArgumentException;
+use Throwable;
 
 /**
  * Compares a path with a candidate and applies the difference. Steps match
  * by outcome_key. Completed work is never deleted: a completed step whose
  * outcome still applies keeps its credit, and one whose outcome was dropped
- * stays completed at the end of the path, marked as no longer part of the
- * goal.
+ * stays completed as a history entry at the end of the path.
+ *
+ * A history entry is recorded in its sort_order, never in generated text:
+ * it sits at HISTORY_SORT_BASE or above, a band that path generation (1..n)
+ * never writes. Views label it with NO_LONGER_PART.
  */
 final class PathRevisionService
 {
-    /** Leads the rationale of a completed step whose outcome left the goal. */
+    /** The label views show on a history entry (see isNoLongerPartOfGoal). */
     public const NO_LONGER_PART = 'No longer part of this goal.';
+
+    /** First sort_order of the history band, after every step of the goal. */
+    public const HISTORY_SORT_BASE = 100000;
 
     /** Tries of the applying transaction when another request holds the SQLite lock. */
     private const APPLY_ATTEMPTS = 3;
 
+    /** Back-off before the next try, multiplied by the try number. */
+    private const BACKOFF_MS = 50;
+
+    public function __construct(
+        private readonly ConcurrencyErrorDetector $concurrency,
+    ) {}
+
+    /**
+     * True for a completed step whose outcome a revision dropped from the
+     * goal: its credit is kept as history.
+     */
     public static function isNoLongerPartOfGoal(LearningStep $step): bool
     {
-        return self::isCompleted($step) && str_starts_with($step->rationale, self::NO_LONGER_PART);
+        return self::isCompleted($step) && $step->sort_order >= self::HISTORY_SORT_BASE;
     }
 
     /**
      * What applying the candidate would change. Never writes.
+     *
+     * A step that only moves is listed as revised: a pending one with its
+     * candidate text, a completed one with its stored text (its credit and
+     * exercise stay as they are). A history entry the candidate brings back
+     * is listed the same way.
      */
     public function preview(LearningPath $p, PersonalizedPathResult $candidate): PathRevisionPreview
     {
         [$matched, $leftovers] = $this->match($p, $candidate);
+        $moved = $this->moved($matched);
 
         $added = [];
         $revised = [];
@@ -52,7 +79,10 @@ final class PathRevisionService
                 $added[] = $planned;
             } elseif (self::isCompleted($step)) {
                 $retained[] = $step->id;
-            } elseif ($this->differs($step, $planned)) {
+                if (isset($moved[$step->id]) || self::isNoLongerPartOfGoal($step)) {
+                    $revised[] = new RevisedStep($step->id, self::stored($step));
+                }
+            } elseif (isset($moved[$step->id]) || $this->differs($step, $planned)) {
                 $revised[] = new RevisedStep($step->id, $planned);
             }
         }
@@ -71,6 +101,12 @@ final class PathRevisionService
      * Brings the path in line with the preview's candidate, in one
      * transaction. The difference is computed again from the stored steps,
      * so a stale preview or a second apply changes nothing it should not.
+     *
+     * A blocked commit is retried after a short back-off when this service
+     * owns the transaction; inside a caller's transaction the error is left
+     * to the caller.
+     *
+     * @throws DomainException when a newer path of the goal supersedes this one
      */
     public function apply(LearningPath $p, PathRevisionPreview $preview): LearningPath
     {
@@ -78,16 +114,47 @@ final class PathRevisionService
             throw new InvalidArgumentException('The revision preview belongs to another learning path.');
         }
 
+        $db = $p->getConnection();
+        $ownsTransaction = $db->transactionLevel() === 0;
+
         /** @var LearningPath */
-        return $p->getConnection()->transaction(
-            fn (): LearningPath => $this->sync($p, $preview->candidate),
-            self::APPLY_ATTEMPTS,
+        return retry(
+            $ownsTransaction ? self::APPLY_ATTEMPTS : 1,
+            fn (): LearningPath => $this->applyInTransaction($db, $p, $preview->candidate, $ownsTransaction),
+            fn (int $attempt): int => self::BACKOFF_MS * $attempt,
+            fn (Throwable $e): bool => $this->concurrency->causedByConcurrencyError($e),
         );
+    }
+
+    /**
+     * A failed commit leaves Laravel's transaction level at zero but the
+     * SQLite transaction open. Roll it back here, so that a retry can begin
+     * a new one and an error leaves the connection clean. A caller's
+     * transaction is not ours to roll back.
+     */
+    private function applyInTransaction(Connection $db, LearningPath $p, PersonalizedPathResult $candidate, bool $ownsTransaction): LearningPath
+    {
+        try {
+            return $db->transaction(fn (): LearningPath => $this->sync($p, $candidate));
+        } catch (Throwable $e) {
+            if ($ownsTransaction && $db->transactionLevel() === 0) {
+                $pdo = $db->getPdo();
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+            }
+
+            throw $e;
+        }
     }
 
     private function sync(LearningPath $p, PersonalizedPathResult $candidate): LearningPath
     {
         $path = LearningPath::query()->findOrFail($p->id);
+        if (LearningPath::query()->where('goal_id', $path->goal_id)->where('id', '>', $path->id)->exists()) {
+            throw new DomainException('A newer learning path has replaced this one; revise the newer path.');
+        }
+
         [$matched, $leftovers] = $this->match($path, $candidate);
 
         /** @var list<LearningStep> $current */
@@ -103,9 +170,6 @@ final class PathRevisionService
                 $this->fill($step, $planned);
             } elseif (self::isCompleted($step)) {
                 $step->goal_requirement_id = $planned->goalRequirementId;
-                if (self::isNoLongerPartOfGoal($step)) {
-                    $step->rationale = ltrim(substr($step->rationale, strlen(self::NO_LONGER_PART)));
-                }
             } else {
                 $this->fill($step, $planned);
             }
@@ -114,19 +178,19 @@ final class PathRevisionService
 
         $history = [];
         foreach ($leftovers as $step) {
-            if (! self::isCompleted($step)) {
+            if (self::isCompleted($step)) {
+                $history[] = $step;
+            } else {
                 $step->delete();
-
-                continue;
             }
-            if (! self::isNoLongerPartOfGoal($step)) {
-                $step->rationale = self::NO_LONGER_PART.' '.$step->rationale;
-            }
-            $history[] = $step;
         }
 
-        foreach ([...$current, ...$history] as $index => $step) {
+        foreach ($current as $index => $step) {
             $step->sort_order = $index + 1;
+            $step->save();
+        }
+        foreach ($history as $index => $step) {
+            $step->sort_order = self::HISTORY_SORT_BASE + $index;
             $step->save();
         }
 
@@ -134,7 +198,7 @@ final class PathRevisionService
         $requiredPending = false;
         foreach ($current as $step) {
             $total += $step->estimated_minutes;
-            if (! self::isCompleted($step) && self::status($step) !== StepStatus::Skipped && ! $step->is_optional) {
+            if (self::status($step) === StepStatus::Pending && ! $step->is_optional) {
                 $requiredPending = true;
             }
         }
@@ -151,6 +215,47 @@ final class PathRevisionService
         $this->syncGoal($path, $status);
 
         return $path;
+    }
+
+    /**
+     * Ids of the stored steps whose order relative to the other kept steps
+     * changes. Added steps and history entries do not count as moves.
+     *
+     * @param  array<int, ?LearningStep>  $matched
+     * @return array<int, true>
+     */
+    private function moved(array $matched): array
+    {
+        $kept = array_values(array_filter($matched, fn (?LearningStep $s): bool => $s !== null && ! self::isNoLongerPartOfGoal($s)));
+        $stored = $kept;
+        usort($stored, fn (LearningStep $a, LearningStep $b): int => [$a->sort_order, $a->id] <=> [$b->sort_order, $b->id]);
+
+        $moved = [];
+        foreach ($kept as $index => $step) {
+            if ($stored[$index]->id !== $step->id) {
+                $moved[$step->id] = true;
+            }
+        }
+
+        return $moved;
+    }
+
+    /**
+     * A stored step as a planned step, for a revision that keeps its text.
+     */
+    private static function stored(LearningStep $step): PlannedStep
+    {
+        return new PlannedStep(
+            $step->outcome_key,
+            $step->skill_label,
+            $step->title,
+            $step->exercise,
+            $step->rationale,
+            $step->estimated_minutes,
+            $step->completion_criterion,
+            $step->goal_requirement_id,
+            (bool) $step->is_optional,
+        );
     }
 
     /**
