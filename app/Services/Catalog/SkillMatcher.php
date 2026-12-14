@@ -20,14 +20,22 @@ final class SkillMatcher
         'JS' => 'JavaScript',
         'TS' => 'TypeScript',
         'React' => 'React.js',
+        'React JS' => 'React.js',
         'ReactJS' => 'React.js',
         'Node' => 'Node.js',
+        'Node JS' => 'Node.js',
         'NodeJS' => 'Node.js',
         'Vue' => 'Vue.js',
+        'Vue JS' => 'Vue.js',
         'VueJS' => 'Vue.js',
+        'Next JS' => 'Next.js',
         'NextJS' => 'Next.js',
+        'Nest JS' => 'Nest.js',
         'NestJS' => 'Nest.js',
+        'Express JS' => 'Express.js',
         'ExpressJS' => 'Express.js',
+        'ASP.NET' => '.NET',
+        'ASP.NET Core' => '.NET Core',
         'Golang' => 'Golang',
         'K8s' => 'Kubernetes',
         'Tailwind CSS' => 'Tailwind',
@@ -39,6 +47,8 @@ final class SkillMatcher
      */
     public function findInText(string $text): array
     {
+        $text = mb_scrub($text, 'UTF-8');
+
         if (trim($text) === '') {
             return [];
         }
@@ -83,7 +93,11 @@ final class SkillMatcher
         $matched = [];
 
         foreach ($terms as $candidate) {
-            $pattern = '/(?<![\p{L}\p{N}_])'.preg_quote($candidate['term'], '/').'(?![\p{L}\p{N}_])/iu';
+            $escaped = str_replace(' ', '[\s\x{00A0}]+', preg_quote($candidate['term'], '/'));
+            $lookbehind = strcasecmp($candidate['term'], 'JS') === 0
+                ? '(?<![\p{L}\p{N}_.])'
+                : '(?<![\p{L}\p{N}_])';
+            $pattern = '/'.$lookbehind.$escaped.'(?![\p{L}\p{N}_])/iu';
 
             if (preg_match_all($pattern, $text, $matches, PREG_OFFSET_CAPTURE) <= 0) {
                 continue;
@@ -125,7 +139,7 @@ final class SkillMatcher
 
     public function findByName(string $name): ?Skill
     {
-        $normalized = mb_strtolower(trim($name));
+        $normalized = mb_strtolower(trim(mb_scrub($name, 'UTF-8')));
         if ($normalized === '') {
             return null;
         }

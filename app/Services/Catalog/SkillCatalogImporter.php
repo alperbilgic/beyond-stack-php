@@ -29,6 +29,8 @@ final class SkillCatalogImporter
         }
 
         $rows = [];
+        /** @var array<int, true> $seenIds */
+        $seenIds = [];
         foreach ($decoded as $index => $entry) {
             if (! is_array($entry)) {
                 throw new RuntimeException("Invalid skill catalog entry at index {$index}.");
@@ -41,6 +43,11 @@ final class SkillCatalogImporter
             if (! is_int($id) || $id <= 0) {
                 throw new RuntimeException("Invalid skill id at index {$index}.");
             }
+
+            if (isset($seenIds[$id])) {
+                throw new RuntimeException("Duplicate skill id {$id} in catalog.");
+            }
+            $seenIds[$id] = true;
 
             if (! is_string($name) || trim($name) === '') {
                 throw new RuntimeException("Invalid skill name for id {$id}.");
@@ -62,26 +69,64 @@ final class SkillCatalogImporter
         }
 
         DB::transaction(static function () use ($rows): void {
-            // Pass 1: insert all skills without requiring parent rows to exist yet,
-            // preserving existing parent_id values on conflict for already-imported rows.
-            $firstPass = array_map(static fn (array $row): array => [
-                'id' => $row['id'],
-                'name' => $row['name'],
-                'parent_id' => null,
-                'is_catalog' => true,
-            ], $rows);
+            $existing = Skill::query()
+                ->whereIn('id', array_column($rows, 'id'))
+                ->get(['id', 'name', 'parent_id', 'is_catalog'])
+                ->keyBy('id');
 
-            Skill::query()->upsert($firstPass, ['id'], ['name', 'is_catalog']);
+            // Pass 1: insert missing rows with null parent_id so out-of-order parents
+            // satisfy the foreign key constraint without rewriting unchanged rows.
+            $missingRows = [];
+            foreach ($rows as $row) {
+                if (! $existing->has($row['id'])) {
+                    $missingRows[] = [
+                        'id' => $row['id'],
+                        'name' => $row['name'],
+                        'parent_id' => null,
+                        'is_catalog' => true,
+                    ];
+                }
+            }
 
-            // Pass 2: now every parent id exists, so parent_id foreign keys can be set safely.
-            $secondPass = array_map(static fn (array $row): array => [
-                'id' => $row['id'],
-                'name' => $row['name'],
-                'parent_id' => $row['parent_id'],
-                'is_catalog' => true,
-            ], $rows);
+            if ($missingRows !== []) {
+                Skill::query()->upsert($missingRows, ['id'], ['name', 'is_catalog']);
+            }
 
-            Skill::query()->upsert($secondPass, ['id'], ['name', 'parent_id', 'is_catalog']);
+            // Pass 2: link parent_id for newly inserted children and update only changed existing rows.
+            $rowsToUpdate = [];
+            foreach ($rows as $row) {
+                $current = $existing->get($row['id']);
+
+                if ($current === null) {
+                    if ($row['parent_id'] !== null) {
+                        $rowsToUpdate[] = [
+                            'id' => $row['id'],
+                            'name' => $row['name'],
+                            'parent_id' => $row['parent_id'],
+                            'is_catalog' => true,
+                        ];
+                    }
+
+                    continue;
+                }
+
+                if (
+                    $current->name !== $row['name']
+                    || $current->parent_id !== $row['parent_id']
+                    || ! $current->is_catalog
+                ) {
+                    $rowsToUpdate[] = [
+                        'id' => $row['id'],
+                        'name' => $row['name'],
+                        'parent_id' => $row['parent_id'],
+                        'is_catalog' => true,
+                    ];
+                }
+            }
+
+            if ($rowsToUpdate !== []) {
+                Skill::query()->upsert($rowsToUpdate, ['id'], ['name', 'parent_id', 'is_catalog']);
+            }
         });
 
         return count($rows);

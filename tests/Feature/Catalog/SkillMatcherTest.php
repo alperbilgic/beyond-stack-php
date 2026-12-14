@@ -115,4 +115,55 @@ class SkillMatcherTest extends TestCase
         $this->assertNull($matcher->findByName('PrivateOnlySkill'));
         $this->assertSame([], $matcher->findInText('Used PrivateOnlySkill daily.'));
     }
+
+    public function test_matcher_handles_flexible_whitespace_in_multi_word_skills_and_aliases(): void
+    {
+        $matcher = app(SkillMatcher::class);
+
+        $lineBreakAndDoubleSpace = $matcher->findInText("Built a REST\nAPI with Spring  Boot and REST\u{00A0}APIs");
+        $this->assertSame(
+            ['REST API', 'Spring Boot'],
+            array_map(static fn (Skill $skill): string => $skill->name, $lineBreakAndDoubleSpace),
+        );
+
+        $nbsp = $matcher->findInText("Experience with REST\u{00A0}API endpoints.");
+        $this->assertSame(
+            ['REST API'],
+            array_map(static fn (Skill $skill): string => $skill->name, $nbsp),
+        );
+    }
+
+    public function test_matcher_scrubs_invalid_utf8_bytes_before_matching(): void
+    {
+        $matcher = app(SkillMatcher::class);
+
+        $found = $matcher->findInText("Python developer \xE9 with SQL");
+        $this->assertSame(
+            ['Python', 'SQL'],
+            array_map(static fn (Skill $skill): string => $skill->name, $found),
+        );
+    }
+
+    public function test_matcher_handles_aspnet_spaced_js_aliases_and_unlisted_dot_js(): void
+    {
+        $matcher = app(SkillMatcher::class);
+
+        $aspNet = $matcher->findInText('Built services with ASP.NET Core and legacy ASP.NET.');
+        $this->assertSame(
+            ['.NET Core', '.NET'],
+            array_map(static fn (Skill $skill): string => $skill->name, $aspNet),
+        );
+
+        $spacedAndChart = $matcher->findInText('Next JS and Chart.js');
+        $this->assertSame(
+            ['Next.js'],
+            array_map(static fn (Skill $skill): string => $skill->name, $spacedAndChart),
+        );
+
+        $allSpacedJs = $matcher->findInText('Used React JS, Node JS, Vue JS, Nest JS, Express JS, and JS.');
+        $this->assertSame(
+            ['React.js', 'Node.js', 'Vue.js', 'Nest.js', 'Express.js', 'JavaScript'],
+            array_map(static fn (Skill $skill): string => $skill->name, $allSpacedJs),
+        );
+    }
 }
