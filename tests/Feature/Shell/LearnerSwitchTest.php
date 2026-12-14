@@ -117,7 +117,15 @@ class LearnerSwitchTest extends TestCase
         LearningStep::factory()->for($path, 'path')->create([
             'title' => 'Last exercise',
             'status' => StepStatus::Completed,
+            'is_optional' => false,
             'sort_order' => 1,
+        ]);
+        // PATH Task 2 completes a path while optional exercises are still pending.
+        LearningStep::factory()->for($path, 'path')->create([
+            'title' => 'Optional: extra practice',
+            'status' => StepStatus::Pending,
+            'is_optional' => true,
+            'sort_order' => 2,
         ]);
 
         $this->post(route('learners.switch', $learner));
@@ -125,7 +133,9 @@ class LearnerSwitchTest extends TestCase
         $this->get('/')
             ->assertOk()
             ->assertSee('Path completed')
-            ->assertSee('Every exercise in your path is done.')
+            ->assertSee('Every required exercise in your path is done.')
+            ->assertSee('1 optional exercise is still open.')
+            ->assertDontSee('Optional: extra practice')
             ->assertSee(route('path.show', $goal))
             ->assertSee('Open path')
             ->assertDontSee('No path yet');

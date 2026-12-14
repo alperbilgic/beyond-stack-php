@@ -42,10 +42,13 @@
                     <p>{{ $nextStep->exercise }}</p>
                     <p class="muted">{{ $nextStep->estimated_minutes }} minutes · {{ $nextStep->skill_label }}</p>
                 </div>
-            @elseif ($path !== null)
-                @if ($path->status === \App\Enums\PathStatus::Completed)
-                    <p><x-badge tone="success">Path completed</x-badge></p>
+            @elseif ($pathCompleted)
+                <p><x-badge tone="success">Path completed</x-badge></p>
+                <p>Every required exercise in your path is done.</p>
+                @if ($openOptionalSteps > 0)
+                    <p class="muted">{{ $openOptionalSteps }} optional {{ Str::plural('exercise', $openOptionalSteps) }} {{ $openOptionalSteps === 1 ? 'is' : 'are' }} still open.</p>
                 @endif
+            @elseif ($path !== null)
                 <p>Every exercise in your path is done.</p>
             @else
                 <p>No path yet. Your path appears here once your goal is set.</p>
