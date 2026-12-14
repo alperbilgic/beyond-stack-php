@@ -106,13 +106,19 @@ final class BasicPathGenerator
 
         $minutes = $cappedTarget ? min($template->minutes, self::GENERIC_TARGET_MINUTES) : $template->minutes;
         $evidence = $template->variant === ExerciseVariant::Port ? $this->evidenceClause($carriedBasics, $item) : '';
+        $rationale = strtr($template->rationale, ['{evidence}' => $evidence, '{skill}' => $item->skillLabel]);
+
+        $introEvidence = rtrim(trim((string) $item->evidence), '. ');
+        if ($template->variant === ExerciseVariant::Intro && $introEvidence !== '') {
+            $rationale = $introEvidence.'. '.$rationale;
+        }
 
         return new PlannedStep(
             $item->capabilityKey,
             $item->skillLabel,
             ($skipped ? 'Optional: ' : '').$template->title,
             $template->exercise,
-            strtr($template->rationale, ['{evidence}' => $evidence, '{skill}' => $item->skillLabel]),
+            $rationale,
             $minutes,
             $template->completionCriterion,
             $item->requirementId,
