@@ -105,21 +105,27 @@ final class PathGenerationService
     }
 
     /**
-     * Builds the goal's path for Build my path. The candidate (LLM, then the
-     * basic fallback) is generated with no transaction open, because the LLM
-     * call can take seconds. One short transaction then re-reads the goal:
-     * an active path is returned unchanged, a completed goal gets nothing,
+     * Builds the goal's path for Build my path. An active path is returned
+     * unchanged, and a draft goal that has one is activated. Otherwise the
+     * candidate (LLM, then the basic fallback) is generated with no
+     * transaction open, because the LLM call can take seconds. One short
+     * transaction then re-reads the goal: a completed goal gets nothing,
      * and a goal or gap that changed since the candidate was generated is
      * not persisted from it. Otherwise it persists the path and activates a
      * draft goal. A changed gap is read again and generated from once more.
      *
-     * @param  Closure(Goal): GapReport  $currentGap  reads the goal's gap as it is now, without writing
+     * @param  Closure(Goal): GapReport  $currentGap  derives the goal's gap from its current outcome
+     *                                                and profile (it may persist the derived
+     *                                                requirements); called inside the short
+     *                                                transaction and before a regeneration
      * @return LearningPath|null null when the goal is completed or its gap kept changing
      */
     public function build(Goal $g, GapReport $gap, Closure $currentGap): ?LearningPath
     {
         $existing = $g->activePath();
         if ($existing !== null) {
+            $this->activateDraft($g);
+
             return $existing;
         }
 

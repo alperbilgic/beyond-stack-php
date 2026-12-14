@@ -27,6 +27,7 @@ use App\Models\Skill;
 use App\Models\SkillProposal;
 use App\Services\Gap\GapEditService;
 use App\Services\Gap\GapService;
+use App\Services\Goals\GoalService;
 use App\Services\Llm\LlmClientInterface;
 use App\Services\Llm\LlmUnavailableException;
 use App\Services\Path\PathGenerationService;
@@ -509,7 +510,12 @@ class GapPageTest extends TestCase
      */
     public static function gapEditsDuringGeneration(): array
     {
-        return ['narrowed outcome' => ['narrow'], 'excluded requirement' => ['exclude']];
+        return [
+            'narrowed outcome' => ['narrow'],
+            'excluded requirement' => ['exclude'],
+            // The outcome page saves without recalculating; its redirect to the gap is not followed yet.
+            'saved outcome, redirect not followed' => ['save'],
+        ];
     }
 
     #[DataProvider('gapEditsDuringGeneration')]
@@ -523,9 +529,11 @@ class GapPageTest extends TestCase
         $this->app->instance(LlmClientInterface::class, new class(function () use (&$calls, $edit, $goal, $create): void {
             if (++$calls === 1) {
                 $edits = app(GapEditService::class);
-                $edit === 'narrow'
-                    ? $edits->narrowOutcome($goal->refresh(), 'Build a Laravel API that lists tasks.')
-                    : $edits->exclude($create->refresh());
+                match ($edit) {
+                    'narrow' => $edits->narrowOutcome($goal->refresh(), 'Build a Laravel API that lists tasks.'),
+                    'exclude' => $edits->exclude($create->refresh()),
+                    default => app(GoalService::class)->saveDraft($goal->refresh(), 'Build a Laravel API that lists tasks.', null, null),
+                };
             }
         }) implements LlmClientInterface
         {

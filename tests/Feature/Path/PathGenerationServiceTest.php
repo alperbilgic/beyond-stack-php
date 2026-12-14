@@ -499,6 +499,8 @@ class PathGenerationServiceTest extends TestCase
         $this->assertSame($first->id, $path?->id);
         $this->assertSame(0, $llm->calls);
         $this->assertSame(1, LearningPath::query()->where('goal_id', $goal->id)->count());
+        // A draft that already has its active path is activated without a new generation.
+        $this->assertSame(GoalStatus::Active, $goal->refresh()->status);
     }
 
     /**

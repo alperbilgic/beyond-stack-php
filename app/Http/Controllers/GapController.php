@@ -95,7 +95,9 @@ final class GapController extends Controller
 
         // Generated outside any transaction, persisted only while the goal is
         // not completed and its gap is still the one the exercises came from.
-        $path = $this->paths->build($goalModel, $report, fn (Goal $g): GapReport => $this->gap->report($g));
+        // The gap is derived afresh, so an outcome saved meanwhile (which does
+        // not recalculate) is not judged by its old requirements.
+        $path = $this->paths->build($goalModel, $report, fn (Goal $g): GapReport => $this->gap->recalculate($g));
 
         if ($path === null && self::goalStatus($goalModel->refresh()->status) !== GoalStatus::Completed) {
             return redirect()->route('gap.show', $goalModel)
