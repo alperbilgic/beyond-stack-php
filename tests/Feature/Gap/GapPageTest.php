@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature\Gap;
 
 use App\Data\CvExtractionResult;
+use App\Data\GapItem;
 use App\Data\GapReport;
 use App\Data\GoalContext;
 use App\Data\GoalInterpretationResult;
@@ -35,6 +36,7 @@ use App\Services\Path\ProgressService;
 use App\Support\CurrentLearner;
 use Database\Seeders\LearnerSeeder;
 use Database\Seeders\SkillCatalogSeeder;
+use DOMDocument;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Sleep;
@@ -48,11 +50,109 @@ class GapPageTest extends TestCase
 
     private const TASK_API = 'Build a Laravel API that lists tasks and accepts a new task.';
 
+    private const STORED_TASK_API = 'Build a Laravel API that lists tasks and accepts a new task, stored in a database.';
+
     protected function setUp(): void
     {
         parent::setUp();
 
         $this->seed(SkillCatalogSeeder::class);
+    }
+
+    public function test_learning_target_summary_leads_the_page(): void
+    {
+        $goal = $this->goalWithEveryState($this->learner());
+
+        $html = (string) $this->get(route('gap.show', $goal))->assertOk()->getContent();
+
+        $summary = $this->textOf($html, 'learning-target-summary');
+        $this->assertStringContainsString(self::STORED_TASK_API, $summary);
+        // Three in-scope capabilities; Laravel is counted once and the excluded one not at all.
+        $items = app(GapService::class)->report($goal)->items;
+        $inScope = array_filter($items, fn (GapItem $item): bool => $item->status !== GapStatus::Excluded);
+        $this->assertCount(3, $inScope);
+        $this->assertStringContainsString('3 capabilities', $summary);
+        $this->assertStringContainsString('3 skills', $summary);
+        $this->assertLessThan(strpos($summary, '3 capabilities'), strpos($summary, self::STORED_TASK_API));
+        $this->assertLessThan(strpos($html, 'id="gap-to-practice"'), strpos($html, 'id="learning-target-summary"'));
+
+        // With create back in scope, its Laravel label does not raise the skill count.
+        $this->post(route('gap.restore', [$goal, $this->requirement($goal, 'laravel:create-endpoint')->id]));
+        $summary = $this->textOf((string) $this->get(route('gap.show', $goal))->getContent(), 'learning-target-summary');
+        $this->assertStringContainsString('4 capabilities', $summary);
+        $this->assertStringContainsString('3 skills', $summary);
+    }
+
+    public function test_sections_appear_in_order(): void
+    {
+        $learner = $this->learner();
+        $goal = $this->goalWithEveryState($learner);
+
+        $this->get(route('gap.show', $goal))->assertOk()->assertSeeInOrder([
+            'id="learning-target-summary"',
+            'id="gap-to-practice"',
+            'id="gap-needs-clarification"',
+            'id="gap-covered"',
+            'id="gap-out-of-scope"',
+        ], false);
+
+        // A section with no items is left out, heading and all.
+        $plain = $this->goalFor($learner, 'Build a Laravel API that lists tasks.');
+        $this->post(route('gap.clarify', [$plain, $this->requirementAfterVisit($plain, 'http:request-basics')->id]), ['answer' => 'no']);
+        $this->get(route('gap.show', $plain))
+            ->assertOk()
+            ->assertSee('id="gap-to-practice"', false)
+            ->assertDontSee('id="gap-needs-clarification"', false)
+            ->assertDontSee('id="gap-covered"', false)
+            ->assertDontSee('id="gap-out-of-scope"', false)
+            ->assertDontSee('Needs clarification')
+            ->assertDontSee('Already covered')
+            ->assertDontSee('Out of scope</h2>', false);
+    }
+
+    public function test_needs_clarification_keeps_answer_and_skip_controls(): void
+    {
+        $goal = $this->goalWithEveryState($this->learner());
+        $basics = $this->requirement($goal, 'http:request-basics');
+
+        $section = $this->htmlOf((string) $this->get(route('gap.show', $goal))->getContent(), 'gap-needs-clarification');
+
+        $this->assertStringContainsString('id="requirement-'.$basics->id.'"', $section);
+        $this->assertStringContainsString(GapService::CLARIFICATION_QUESTION, $section);
+        $this->assertStringContainsString('action="'.route('gap.clarify', [$goal, $basics->id]).'"', $section);
+        foreach (['yes', 'no', 'skip'] as $answer) {
+            $this->assertStringContainsString('name="answer" value="'.$answer.'"', $section);
+        }
+        $this->assertStringContainsString('action="'.route('gap.exclude', [$goal, $basics->id]).'"', $section);
+    }
+
+    public function test_out_of_scope_keeps_restore_and_essential_warning(): void
+    {
+        $goal = $this->goalWithEveryState($this->learner());
+        $create = $this->requirement($goal, 'laravel:create-endpoint');
+        $this->assertTrue($create->is_essential);
+
+        $html = (string) $this->get(route('gap.show', $goal))->getContent();
+        $section = $this->htmlOf($html, 'gap-out-of-scope');
+
+        $this->assertStringContainsString('id="requirement-'.$create->id.'"', $section);
+        $this->assertStringContainsString('action="'.route('gap.restore', [$goal, $create->id]).'"', $section);
+        $this->assertStringContainsString('is essential to your outcome', $section);
+        $this->assertStringContainsString('action="'.route('gap.narrow', $goal).'"', $section);
+        // The warning sits low on the page, so the summary points to it.
+        $this->assertStringContainsString('href="#gap-out-of-scope"', $this->htmlOf($html, 'learning-target-summary'));
+    }
+
+    public function test_covered_section_shows_evidence(): void
+    {
+        $goal = $this->goalWithEveryState($this->learner());
+        $sql = $this->requirement($goal, 'sql:task-storage');
+
+        $section = $this->htmlOf((string) $this->get(route('gap.show', $goal))->getContent(), 'gap-covered');
+
+        $this->assertStringContainsString('id="requirement-'.$sql->id.'"', $section);
+        $this->assertStringContainsString('Wrote reporting queries for a shop', $section);
+        $this->assertStringContainsString('Not right? Correct it', $section);
     }
 
     public function test_outcome_shown_above_gap(): void
@@ -673,6 +773,56 @@ class GapPageTest extends TestCase
 
         $this->get(route('gap.show', $goal))->assertRedirect(route('learners.index'));
         $this->post(route('path.build', $goal))->assertRedirect(route('learners.index'));
+    }
+
+    /**
+     * A goal with one requirement to practise (list), one uncertain (HTTP
+     * basics), one carried over (SQL) and one out of scope (create).
+     */
+    private function goalWithEveryState(Learner $learner): Goal
+    {
+        $this->knows($learner, 'REST API', SkillLevel::Unknown);
+        $this->knows($learner, 'SQL', SkillLevel::WorkIndependently, 'Wrote reporting queries for a shop');
+        $goal = $this->goalFor($learner, self::STORED_TASK_API);
+        $create = $this->requirementAfterVisit($goal, 'laravel:create-endpoint');
+        $this->post(route('gap.exclude', [$goal, $create->id]));
+
+        return $goal;
+    }
+
+    private function requirementAfterVisit(Goal $goal, string $key): GoalRequirement
+    {
+        $this->get(route('gap.show', $goal))->assertOk();
+
+        return $this->requirement($goal, $key);
+    }
+
+    private function htmlOf(string $html, string $id): string
+    {
+        $document = $this->document($html);
+        $element = $document->getElementById($id);
+        $this->assertNotNull($element, "No element #{$id}.");
+
+        return (string) $document->saveHTML($element);
+    }
+
+    private function textOf(string $html, string $id): string
+    {
+        $element = $this->document($html)->getElementById($id);
+        $this->assertNotNull($element, "No element #{$id}.");
+
+        return (string) preg_replace('/\s+/', ' ', $element->textContent);
+    }
+
+    private function document(string $html): DOMDocument
+    {
+        $document = new DOMDocument;
+        $previous = libxml_use_internal_errors(true);
+        $document->loadHTML('<?xml encoding="utf-8">'.$html);
+        libxml_clear_errors();
+        libxml_use_internal_errors($previous);
+
+        return $document;
     }
 
     private function learner(): Learner
