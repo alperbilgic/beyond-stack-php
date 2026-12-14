@@ -39,9 +39,10 @@
     @stack('styles')
 </head>
 <body>
+    <a class="sr-only skip-link" href="#main">Skip to content</a>
     <header class="site-header">
         <div class="container header-row">
-            <a class="brand" href="{{ $shellLearner !== null ? route('home') : route('learners.index') }}">Learning paths</a>
+            <a class="brand" href="{{ $shellLearner !== null ? route('home') : route('learners.index') }}"><span class="brand-mark" aria-hidden="true"></span>Learning paths</a>
 
             @if ($navItems !== [])
                 <nav class="site-nav" aria-label="Main">
@@ -52,7 +53,7 @@
             @endif
 
             <div class="header-tools">
-                <span class="current-learner">
+                <span @class(['current-learner', 'pill' => $shellLearner !== null])>
                     @if ($shellLearner !== null)
                         <span class="muted">Learner:</span> <strong>{{ $shellLearner->display_name }}</strong>
                         <a class="btn-link" href="{{ route('learners.index') }}">Switch</a>
@@ -62,7 +63,7 @@
                 </span>
 
                 <div class="form-inline">
-                    <x-badge :tone="$llmTone">{{ $llmLabel }}</x-badge>
+                    <x-badge :tone="$llmTone" class="pill">{{ $llmLabel }}</x-badge>
                     @if ($llmConfigForced)
                         <span class="muted">Set by configuration</span>
                     @elseif ($shellLearner !== null)
@@ -78,7 +79,9 @@
         </div>
     </header>
 
-    <main class="container stack">
+    <x-journey-bar />
+
+    <main id="main" class="container stack">
         @if (session('status'))
             <x-alert type="info">{{ session('status') }}</x-alert>
         @endif
