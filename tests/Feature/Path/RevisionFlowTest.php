@@ -11,6 +11,7 @@ use App\Data\GoalInterpretationResult;
 use App\Data\LearnerContext;
 use App\Data\PersonalizedPathResult;
 use App\Data\PlannedStep;
+use App\Enums\GapStatus;
 use App\Enums\GoalStatus;
 use App\Enums\LlmFailureReason;
 use App\Enums\PathGenerationMode;
@@ -48,6 +49,10 @@ class RevisionFlowTest extends TestCase
     private const CREATE = 'laravel:create-endpoint';
 
     private const AUTH = 'auth:restrict-access';
+
+    private const STORAGE_API = 'Build a Laravel API that lists tasks and accepts a new task, and stores tasks in a relational database.';
+
+    private const STORAGE = 'sql:task-storage';
 
     protected function setUp(): void
     {
@@ -141,6 +146,32 @@ class RevisionFlowTest extends TestCase
         $this->applyShown($goal, $html)->assertRedirect(route('path.show', $goal));
         $this->assertSame(1, $path->steps()->where('outcome_key', 'testing:feature-tests')->count());
         $this->assertSame(1, $goal->paths()->count());
+    }
+
+    public function test_gap_only_change_is_previewed_and_applied(): void
+    {
+        [$goal, $path] = $this->builtPathWithListCompleted();
+        $before = $this->snapshot($path);
+
+        // The builder knows SQL, so storage carries over and the exercises stay the same.
+        $this->put(route('goals.update', $goal), ['outcome' => self::STORAGE_API])
+            ->assertRedirect(route('revision.preview', ['goal' => $goal, 'source' => 'goal']));
+        $html = (string) $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'goal']))
+            ->assertOk()
+            ->assertDontSee('No changes')
+            ->assertSee('action="'.route('revision.apply', $goal).'"', false)
+            ->getContent();
+        $gap = $this->section($html, 'diff-gap');
+        $this->assertStringContainsString('SQL', $gap);
+        $this->assertStringContainsString('Carries over', $gap);
+        $this->assertSame(0, $goal->requirements()->where('capability_key', self::STORAGE)->count(), 'The preview stores nothing.');
+
+        $this->applyShown($goal, $html)->assertRedirect(route('path.show', $goal));
+
+        $storage = $goal->requirements()->where('capability_key', self::STORAGE)->sole();
+        $this->assertSame(GapStatus::CarriesOver, $storage->gap_status);
+        $this->assertSame($before, $this->snapshot($path), 'The exercises stay the same.');
+        $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'goal']))->assertSee('No changes');
     }
 
     public function test_empty_preview_says_no_changes(): void

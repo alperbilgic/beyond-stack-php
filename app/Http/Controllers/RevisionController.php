@@ -84,6 +84,8 @@ final class RevisionController extends Controller
         $currentMode = self::mode($path->generation_mode);
         $candidateMode = $preview->candidate->mode;
         $modeChanges = $currentMode !== $candidateMode;
+        $gapChanges = $prepared['gapChanges'];
+        $gapChanged = $gapChanges['added'] !== [] || $gapChanges['removed'] !== [] || $gapChanges['changed'] !== [];
 
         return view('revisions.preview', [
             'goal' => $goalModel,
@@ -95,7 +97,9 @@ final class RevisionController extends Controller
             'currentMode' => $currentMode,
             'candidateMode' => $candidateMode,
             'modeChanges' => $modeChanges,
-            'canApply' => ! $preview->isEmpty() || $modeChanges,
+            'gapChanges' => $gapChanges,
+            'gapChanged' => $gapChanged,
+            'canApply' => ! $preview->isEmpty() || $modeChanges || $gapChanged,
             'llmUnavailable' => $candidateMode === PathGenerationMode::BasicFallback,
             'llmStillUnavailable' => $candidateMode === PathGenerationMode::BasicFallback && $currentMode === PathGenerationMode::BasicFallback,
             ...$this->describe($path, $preview),

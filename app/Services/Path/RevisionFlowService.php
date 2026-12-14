@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Path;
 
+use App\Data\GapItem;
 use App\Data\GapReport;
 use App\Data\PathRevisionPreview;
 use App\Data\PersonalizedPathResult;
@@ -37,7 +38,12 @@ use Throwable;
  * anything changed, it applies nothing, so the learner confirms the new
  * preview first.
  *
+ * A revision can change only the stored gap, for example a new requirement
+ * the learner's profile already covers: the exercises stay the same, but
+ * the gap change is still previewed and stored on apply.
+ *
  * @phpstan-type Shown array{goal: int, path: int, fingerprint: string, candidate: array<string, mixed>}
+ * @phpstan-type GapChanges array{added: list<GapItem>, removed: list<GapItem>, changed: list<array{from: GapItem, to: GapItem}>}
  */
 final class RevisionFlowService
 {
@@ -80,7 +86,7 @@ final class RevisionFlowService
      * The revision the learner previews, or null when the goal has no path.
      * Writes nothing; the LLM is called with no transaction open.
      *
-     * @return array{path: LearningPath, preview: PathRevisionPreview, shown: Shown}|null
+     * @return array{path: LearningPath, preview: PathRevisionPreview, gapChanges: GapChanges, shown: Shown}|null
      */
     public function prepare(Goal $goal): ?array
     {
@@ -96,6 +102,7 @@ final class RevisionFlowService
         return [
             'path' => $path,
             'preview' => $this->revisions->preview($path, $candidate),
+            'gapChanges' => self::gapChanges($this->gap->report($goal), $report),
             'shown' => [
                 'goal' => $goal->id,
                 'path' => $path->id,
@@ -140,6 +147,47 @@ final class RevisionFlowService
         } catch (DomainException) {
             return self::SUPERSEDED;
         }
+    }
+
+    /**
+     * How the stored gap differs from the projected one: requirements
+     * applying would add or drop, and ones whose classification changes.
+     *
+     * @return GapChanges
+     */
+    private static function gapChanges(GapReport $stored, GapReport $projected): array
+    {
+        $added = [];
+        $changed = [];
+        foreach ($projected->items as $item) {
+            $before = $stored->byKey($item->capabilityKey);
+            if ($before === null) {
+                $added[] = $item;
+            } elseif (self::comparable($before) !== self::comparable($item)) {
+                $changed[] = ['from' => $before, 'to' => $item];
+            }
+        }
+
+        $removed = array_values(array_filter(
+            $stored->items,
+            fn (GapItem $item): bool => $projected->byKey($item->capabilityKey) === null,
+        ));
+
+        return ['added' => $added, 'removed' => $removed, 'changed' => $changed];
+    }
+
+    /**
+     * A gap item without its requirement id, which a projected requirement
+     * does not have yet.
+     *
+     * @return array<string, mixed>
+     */
+    private static function comparable(GapItem $item): array
+    {
+        $array = $item->toArray();
+        unset($array['requirementId']);
+
+        return $array;
     }
 
     /**

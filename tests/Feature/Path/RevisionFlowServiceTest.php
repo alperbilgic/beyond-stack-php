@@ -6,6 +6,7 @@ namespace Tests\Feature\Path;
 
 use App\Data\PersonalizedPathResult;
 use App\Data\PlannedStep;
+use App\Enums\GapStatus;
 use App\Enums\PathGenerationMode;
 use App\Enums\PathStatus;
 use App\Enums\StepStatus;
@@ -63,6 +64,26 @@ class RevisionFlowServiceTest extends TestCase
         $this->assertSame($before, $this->database($goal, $path));
         $this->assertNotSame([], $levels);
         $this->assertSame([$baseline], array_values(array_unique($levels)), 'prepare opens no transaction.');
+    }
+
+    public function test_prepare_reports_a_gap_change_the_exercises_do_not_show(): void
+    {
+        [$goal, $path] = $this->builtPath(self::TASK_API);
+        $goal->update(['agreed_outcome' => 'Build a Laravel API that lists tasks and accepts a new task, and stores tasks in a relational database.']);
+
+        $prepared = $this->flow()->prepare($goal);
+
+        $this->assertNotNull($prepared);
+        $this->assertTrue($prepared['preview']->isEmpty());
+        $this->assertSame(['sql:task-storage'], array_map(fn ($item): string => $item->capabilityKey, $prepared['gapChanges']['added']));
+        $this->assertSame(GapStatus::CarriesOver, $prepared['gapChanges']['added'][0]->status);
+        $this->assertSame([], $prepared['gapChanges']['removed']);
+        $this->assertSame([], $prepared['gapChanges']['changed']);
+
+        $this->assertSame(RevisionFlowService::APPLIED, $this->flow()->apply($goal, $prepared['shown']));
+        $again = $this->flow()->prepare($goal);
+        $this->assertNotNull($again);
+        $this->assertSame(['added' => [], 'removed' => [], 'changed' => []], $again['gapChanges']);
     }
 
     public function test_prepare_without_a_path_is_null(): void

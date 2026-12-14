@@ -45,7 +45,44 @@
         </x-card>
     @endif
 
-    @if ($preview->isEmpty() && ! $modeChanges)
+    @if ($gapChanged)
+        <x-card title="Skill gap">
+            <p class="muted">Applying stores these changes to your skill gap.</p>
+            <ul class="diff-gap diff-list">
+                @foreach ($gapChanges['added'] as $item)
+                    <li>
+                        <strong>{{ $item->skillLabel }}</strong>
+                        <x-badge tone="info">New</x-badge>
+                        {{ $item->status->label() }}
+                        @if ($item->evidence !== null)
+                            <p class="muted">{{ $item->evidence }}</p>
+                        @endif
+                    </li>
+                @endforeach
+                @foreach ($gapChanges['changed'] as $change)
+                    <li>
+                        <strong>{{ $change['to']->skillLabel }}</strong>
+                        @if ($change['from']->status !== $change['to']->status)
+                            {{ $change['from']->status->label() }} becomes {{ $change['to']->status->label() }}
+                        @else
+                            {{ $change['to']->status->label() }}, with an updated reason or evidence
+                        @endif
+                        @if ($change['to']->evidence !== null)
+                            <p class="muted">{{ $change['to']->evidence }}</p>
+                        @endif
+                    </li>
+                @endforeach
+                @foreach ($gapChanges['removed'] as $item)
+                    <li>
+                        <strong>{{ $item->skillLabel }}</strong>
+                        No longer part of this goal's skill gap
+                    </li>
+                @endforeach
+            </ul>
+        </x-card>
+    @endif
+
+    @if ($preview->isEmpty() && ! $modeChanges && ! $gapChanged)
         <x-card title="No changes">
             <p>No changes: your path already matches this goal and skill gap.</p>
         </x-card>
@@ -137,7 +174,7 @@
         </x-card>
     @endif
 
-    @if (! $preview->isEmpty() || $modeChanges)
+    @if ($canApply)
         <x-card title="Your path after this revision">
             <ol class="revision-after">
                 @foreach ($after as $entry)
