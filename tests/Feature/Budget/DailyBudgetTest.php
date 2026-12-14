@@ -197,6 +197,34 @@ class DailyBudgetTest extends TestCase
         $this->assertSame(1, $yesterdayFocus->daysAway);
     }
 
+    public function test_focus_and_welcome_back_render_in_the_stepper(): void
+    {
+        $today = CarbonImmutable::parse('2026-12-14');
+        $this->travelTo($today);
+
+        $learner = Learner::factory()->create([
+            'daily_budget_minutes' => 20,
+            'last_active_on' => $today->subDays(3),
+        ]);
+        [$goal, , $step] = $this->createPathWithSingleStep($learner, estimatedMinutes: 45);
+
+        $html = (string) $this->withSession([CurrentLearner::SESSION_KEY => $learner->id])
+            ->get(route('path.show', $goal))
+            ->assertOk()
+            ->assertSeeInOrder([
+                'Welcome back: your next exercise is ready',
+                'part 1 of 3',
+                'id="next-exercise"',
+                'class="stepper"',
+                'id="step-'.$step->id.'"',
+            ], false)
+            ->getContent();
+
+        $this->assertMatchesRegularExpression('/<li class="stepper-item is-active">\s*<article[^>]*id="step-'.$step->id.'"/', $html);
+        $this->assertSame(45, $step->fresh()->estimated_minutes);
+        $this->assertSame(StepStatus::Pending, $step->fresh()->status);
+    }
+
     public function test_budget_update_validates_range(): void
     {
         $today = CarbonImmutable::parse('2026-12-14');

@@ -6,6 +6,7 @@ namespace Tests\Feature\Shell;
 
 use App\Models\Learner;
 use App\Services\Llm\LlmOutageSwitch;
+use Database\Seeders\SkillCatalogSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -25,6 +26,30 @@ class LlmOutageToggleTest extends TestCase
 
         $this->post(route('llm.outage'))->assertRedirect();
         $this->get('/')->assertOk()->assertSee('LLM: off')->assertDontSee('LLM: simulated outage');
+    }
+
+    public function test_llm_status_pill_and_toggle_keep_their_copy(): void
+    {
+        $this->seed(SkillCatalogSeeder::class);
+        $learner = Learner::factory()->create(['display_name' => 'Pill Learner']);
+        $this->post(route('learners.switch', $learner));
+
+        $this->assertStatusPill('LLM: off', 'badge-muted');
+        $this->get('/')->assertSee('Simulate outage')->assertDontSee('End simulated outage');
+
+        config(['llm.enabled' => true]);
+        $this->assertStatusPill('LLM: on', 'badge-success');
+
+        $this->post(route('llm.outage'))->assertRedirect();
+        $this->assertStatusPill('LLM: simulated outage', 'badge-warning');
+        $this->get('/')->assertSee('End simulated outage')->assertDontSee('Set by configuration');
+
+        config(['llm.force_failure' => true]);
+        $this->assertStatusPill('LLM: simulated outage', 'badge-warning');
+        $this->get('/')
+            ->assertSee('Set by configuration')
+            ->assertDontSee('Simulate outage')
+            ->assertDontSee('End simulated outage');
     }
 
     public function test_badge_shows_on_when_llm_enabled(): void
@@ -70,5 +95,13 @@ class LlmOutageToggleTest extends TestCase
             ->assertSessionMissing(LlmOutageSwitch::SESSION_KEY);
 
         $this->get('/')->assertOk()->assertSee('LLM: simulated outage');
+    }
+
+    private function assertStatusPill(string $label, string $toneClass): void
+    {
+        $this->assertMatchesRegularExpression(
+            '/<span class="badge '.$toneClass.' pill[^"]*">\s*'.preg_quote($label, '/').'\s*<\/span>/',
+            (string) $this->get('/')->assertOk()->getContent(),
+        );
     }
 }

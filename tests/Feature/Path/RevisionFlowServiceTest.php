@@ -160,6 +160,45 @@ class RevisionFlowServiceTest extends TestCase
         $this->assertSame(PathGenerationMode::Personalized, $path->refresh()->generation_mode);
     }
 
+    public function test_instructions_change_invalidates_prepared_preview(): void
+    {
+        [$goal, $path] = $this->builtPath(self::TASK_API);
+        $goal->update(['agreed_outcome' => self::AUTH_API]);
+        $prepared = $this->flow()->prepare($goal);
+        $this->assertNotNull($prepared);
+
+        // Another tab's revision rewrote only the instructions of a pending step.
+        $step = $path->steps()->where('status', StepStatus::Pending->value)->orderBy('sort_order')->firstOrFail();
+        $step->update(['instructions' => ['A new first action.', 'A new second action.', 'A new third action.']]);
+        $before = $this->database($goal, $path);
+
+        $this->assertSame(RevisionFlowService::CHANGED, $this->flow()->apply($goal, $prepared['shown']));
+        $this->assertSame($before, $this->database($goal, $path));
+        $this->assertSame(0, $goal->requirements()->where('capability_key', self::AUTH)->count());
+    }
+
+    public function test_apply_keeps_the_shown_instructions(): void
+    {
+        [$goal, $path] = $this->builtPath(self::TASK_API);
+        $step = $path->steps()->where('status', StepStatus::Pending->value)->orderBy('sort_order')->firstOrFail();
+        $instructions = ['Shown first action.', 'Shown second action.', 'Shown third action.'];
+        $candidate = $this->sameSteps($path);
+        $steps = array_map(
+            fn (PlannedStep $s): PlannedStep => $s->outcomeKey === $step->outcome_key
+                ? PlannedStep::fromArray(['instructions' => $instructions] + $s->toArray())
+                : $s,
+            $candidate->steps,
+        );
+        FakeLlmClient::bind()->willPersonalize(FakeLlmClient::steps(...$steps));
+        $prepared = $this->flow()->prepare($goal);
+        $this->assertNotNull($prepared);
+        $this->assertSame([$step->id], array_map(fn ($r): int => $r->stepId, $prepared['preview']->revised));
+
+        $this->assertSame(RevisionFlowService::APPLIED, $this->flow()->apply($goal, $prepared['shown']));
+
+        $this->assertSame($instructions, LearningStep::findOrFail($step->id)->instructionList());
+    }
+
     private function flow(): RevisionFlowService
     {
         return app(RevisionFlowService::class);
@@ -192,11 +231,11 @@ class RevisionFlowServiceTest extends TestCase
     private function sameSteps(LearningPath $path): PersonalizedPathResult
     {
         $steps = array_map(
-            fn (LearningStep $s): PlannedStep => new PlannedStep($s->outcome_key, $s->skill_label, $s->title, $s->exercise, $s->rationale, $s->estimated_minutes, $s->completion_criterion, $s->goal_requirement_id, (bool) $s->is_optional),
+            fn (LearningStep $s): PlannedStep => new PlannedStep($s->outcome_key, $s->skill_label, $s->title, $s->exercise, $s->rationale, $s->estimated_minutes, $s->completion_criterion, $s->goal_requirement_id, (bool) $s->is_optional, $s->instructionList()),
             $path->steps()->orderBy('sort_order')->get()->all(),
         );
 
-        return new PersonalizedPathResult(array_values($steps), PathGenerationMode::Personalized, null);
+        return FakeLlmClient::steps(...array_values($steps));
     }
 
     private function stepFor(LearningPath $path, string $key): LearningStep

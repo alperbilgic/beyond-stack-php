@@ -6,6 +6,7 @@ namespace App\Http\Controllers;
 
 use App\Enums\InterpretationMode;
 use App\Enums\RequirementSource;
+use App\Enums\SkillIntent;
 use App\Http\Requests\DescribeGoalRequest;
 use App\Http\Requests\StoreGoalSkillsRequest;
 use App\Http\Requests\UpdateOutcomeRequest;
@@ -38,7 +39,7 @@ final class GoalController extends Controller
 
     public function create(): View
     {
-        return view('goals.create', ['skills' => $this->catalog()]);
+        return view('goals.create', ['skills' => $this->catalog()] + $this->profileSelection());
     }
 
     public function storeSkills(StoreGoalSkillsRequest $request): RedirectResponse
@@ -144,6 +145,28 @@ final class GoalController extends Controller
     private static function interpretationMode(mixed $value): ?InterpretationMode
     {
         return $value instanceof InterpretationMode ? $value : InterpretationMode::tryFrom((string) $value);
+    }
+
+    /**
+     * The current learner's saved catalog skills, which the picker pre-checks
+     * by intent and badges. Custom skills have no catalog row to check.
+     *
+     * @return array{profileKnownSkillIds: list<int>, profileTargetSkillIds: list<int>, profileSkillIds: list<int>}
+     */
+    private function profileSelection(): array
+    {
+        $saved = $this->currentLearner->require()->skills()->whereNotNull('skill_id')->get();
+        $ids = static fn (SkillIntent $intent): array => array_values(
+            $saved->where('intent', $intent)->pluck('skill_id')->map(static fn (mixed $id): int => (int) $id)->all(),
+        );
+        $known = $ids(SkillIntent::Known);
+        $target = $ids(SkillIntent::Target);
+
+        return [
+            'profileKnownSkillIds' => $known,
+            'profileTargetSkillIds' => $target,
+            'profileSkillIds' => array_values(array_unique([...$known, ...$target])),
+        ];
     }
 
     /**

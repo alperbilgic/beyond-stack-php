@@ -7,6 +7,7 @@
             <label for="daily_budget_minutes">Minutes per day</label>
             <input
                 id="daily_budget_minutes"
+                class="num"
                 name="daily_budget_minutes"
                 type="number"
                 min="1"
@@ -16,7 +17,7 @@
             >
         </div>
 
-        <p class="muted">
+        <p class="callout num">
             @if ($learner->daily_budget_minutes !== null)
                 Current pace: {{ $learner->daily_budget_minutes }} minutes/day. Clear the field to return to full pace.
             @else

@@ -6,15 +6,26 @@
 <style>
     /* Long unbroken skill names must wrap at 360 px instead of widening the page. */
     .proposal,
-    .proposal h3 {
+    .proposal h2,
+    .proposal .btn-link {
         min-width: 0;
         overflow-wrap: anywhere;
+    }
+
+    .proposal .btn-link {
+        text-align: left;
     }
 </style>
 @endpush
 
 @section('content')
-    <h1>Your proposed skills</h1>
+    <div class="page-header">
+        <div>
+            <h1>Your proposed skills</h1>
+            <p class="muted">Track what a reviewer decided about each skill.</p>
+        </div>
+        <a class="btn btn-secondary" href="{{ route('review.index') }}">Review queue</a>
+    </div>
 
     @forelse ($proposals as $proposal)
         @php
@@ -26,12 +37,12 @@
             };
             $isOpen = in_array($proposal->status, [\App\Enums\ProposalStatus::Pending, \App\Enums\ProposalStatus::Declined], true);
         @endphp
-        <section class="step stack proposal">
-            <h3>
+        <x-card class="proposal">
+            <h2 class="card-title">
                 {{ $proposal->proposed_name }}
                 <x-badge :tone="$tone">{{ $statusLabel }}</x-badge>
-            </h3>
-            <p class="muted">{{ $proposal->intent->label() }}</p>
+            </h2>
+            <p><x-badge tone="muted">{{ $proposal->intent->label() }}</x-badge></p>
 
             @if ($proposal->resolvedSkill !== null)
                 <p>Catalog skill: {{ $proposal->resolvedSkill->name }}</p>
@@ -66,7 +77,7 @@
                     <button type="submit" class="btn btn-link">Remove {{ $proposal->proposed_name }}</button>
                 </form>
             @endif
-        </section>
+        </x-card>
     @empty
         <p>You have not proposed any skills yet.</p>
     @endforelse

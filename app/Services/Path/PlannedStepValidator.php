@@ -23,6 +23,50 @@ final class PlannedStepValidator
 
     private const MAX_MINUTES = 240;
 
+    /** Fewest instructions a newly generated step carries. */
+    public const MIN_INSTRUCTIONS = 3;
+
+    /** Most instructions a newly generated step carries. */
+    public const MAX_INSTRUCTIONS = 5;
+
+    /**
+     * An instruction that numbers or bullets itself, with or without a space
+     * after the marker: "1. ", "2)", "(3)", "-", "*", "+", "•" and other
+     * bullet glyphs, or a dash, after any blank characters (NUL included).
+     * The list is ordered already.
+     */
+    public const NUMBERED_INSTRUCTION = '/^'.PlannedStep::INSTRUCTION_BLANK.'*(\(?\d+[.):]|[-*+\x{2022}\x{2023}\x{2043}\x{2219}\x{25AA}\x{25AB}\x{25B8}\x{25BA}\x{25CB}\x{25CF}\x{25E6}\x{25A0}\x{25A1}\x{2013}\x{2014}\x{00B7}])/u';
+
+    /**
+     * True for 3–5 trimmed, nonblank, unnumbered strings. Trimmed means
+     * PlannedStep::trimInstruction() leaves the entry unchanged, so an entry
+     * of non-breaking spaces alone is blank.
+     *
+     * A marker check is a heuristic: it rejects entries that start with a
+     * number followed by ".", ")" or ":", or with a bullet or dash.
+     *
+     * @param  array<mixed>  $instructions
+     */
+    public static function instructionsAreValid(array $instructions): bool
+    {
+        if (! array_is_list($instructions)
+            || count($instructions) < self::MIN_INSTRUCTIONS
+            || count($instructions) > self::MAX_INSTRUCTIONS) {
+            return false;
+        }
+
+        foreach ($instructions as $instruction) {
+            if (! is_string($instruction)
+                || $instruction === ''
+                || PlannedStep::trimInstruction($instruction) !== $instruction
+                || preg_match(self::NUMBERED_INSTRUCTION, $instruction) === 1) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /**
      * The path must cover the actionable gap exactly: one step per
      * NeedsPractice or Uncertain item, none for carried or excluded ones.
@@ -71,6 +115,10 @@ final class PlannedStepValidator
             if (trim($text) === '') {
                 $this->invalid("Step [{$step->outcomeKey}] has an empty field.");
             }
+        }
+
+        if (! self::instructionsAreValid($step->instructions)) {
+            $this->invalid("Step [{$step->outcomeKey}] needs 3 to 5 trimmed, nonblank, unnumbered instructions.");
         }
 
         if ($step->goalRequirementId !== $item->requirementId) {

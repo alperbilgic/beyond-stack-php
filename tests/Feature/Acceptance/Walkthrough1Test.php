@@ -64,9 +64,12 @@ final class Walkthrough1Test extends TestCase
         $this->get(route('gap.show', $goal))->assertOk()->assertSeeText($outcome)->assertSeeText('Build my path');
 
         $this->post(route('path.build', $goal))->assertRedirectToRoute('path.show', $goal);
-        $this->get(route('path.show', $goal))->assertOk()->assertSeeTextInOrder([
+        $path = $this->get(route('path.show', $goal))->assertOk()->assertSeeTextInOrder([
             'Next exercise', 'Exercise', 'Completion criterion', 'Mark complete',
         ]);
+        $path->assertSeeInOrder([
+            'id="next-exercise"', 'data-step-mission', 'data-step-criterion', 'data-step-complete-form',
+        ], false);
 
         $sql = Skill::query()->where('name', 'SQL')->sole();
         $this->assertSame(SkillLevel::Unknown, $learner->skills()->where('skill_id', $sql->id)->sole()->level);

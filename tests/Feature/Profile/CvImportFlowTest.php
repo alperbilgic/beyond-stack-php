@@ -8,6 +8,7 @@ use App\Data\CvDraftSkill;
 use App\Data\CvExtractionResult;
 use App\Enums\SkillIntent;
 use App\Enums\SkillLevel;
+use App\Http\Requests\ImportCvRequest;
 use App\Models\Learner;
 use App\Models\LearnerSkill;
 use App\Models\Skill;
@@ -50,6 +51,56 @@ class CvImportFlowTest extends TestCase
             ->assertSee('name="cv_text"', false)
             ->assertSee('name="sample"', false)
             ->assertDontSee("We couldn't read any skills", false);
+    }
+
+    public function test_import_page_offers_three_sources_with_labels(): void
+    {
+        $document = new \DOMDocument;
+        @$document->loadHTML('<?xml encoding="utf-8">'.$this->get(route('profile.import'))->assertOk()->getContent());
+        $xpath = new \DOMXPath($document);
+
+        foreach (['cv_file', 'cv_text', 'sample'] as $field) {
+            $controls = $xpath->query("//*[@name='{$field}']");
+            $this->assertNotFalse($controls);
+            $this->assertGreaterThan(0, $controls->length, $field);
+
+            foreach ($controls as $control) {
+                $this->assertInstanceOf(\DOMElement::class, $control);
+                $labels = $xpath->query("//label[@for='{$control->getAttribute('id')}'] | ancestor::label", $control);
+                $this->assertNotFalse($labels);
+                $this->assertSame(1, $labels->length, "{$field} has one label");
+                $label = $labels->item(0);
+                $this->assertInstanceOf(\DOMElement::class, $label);
+                $this->assertNotSame('', trim($label->textContent), "{$field} label has text");
+                $this->assertStringNotContainsString('sr-only', $label->getAttribute('class'));
+            }
+        }
+    }
+
+    public function test_each_sample_is_imported_by_its_own_labelled_button(): void
+    {
+        $document = new \DOMDocument;
+        @$document->loadHTML('<?xml encoding="utf-8">'.$this->get(route('profile.import'))->assertOk()->getContent());
+        $xpath = new \DOMXPath($document);
+        $form = '//form[@method="POST" and @action="'.route('profile.import.store').'"]';
+
+        $this->assertSame((float) count(ImportCvRequest::SAMPLES), $xpath->evaluate('count(//*[@name="sample"])'));
+
+        foreach (ImportCvRequest::SAMPLES as $slug => $name) {
+            $button = $form.'//button[@type="submit" and @name="sample" and @value="'.$slug.'"]';
+            $this->assertSame(1.0, $xpath->evaluate("count({$button})"), $slug);
+            $this->assertSame($name, trim((string) $xpath->evaluate("string({$button})")));
+
+            // The label replaces the accessible name, so it has to contain the button's text.
+            $label = '//label[@for="'.$xpath->evaluate("string({$button}/@id)").'"]';
+            $this->assertSame(1.0, $xpath->evaluate("count({$label})"), $slug);
+            $this->assertStringContainsString($name, (string) $xpath->evaluate("string({$label})"));
+
+            // What activating that one button sends is enough on its own.
+            $this->post(route('profile.import.store'), ['sample' => $slug])
+                ->assertRedirect(route('profile.draft'))
+                ->assertSessionHasNoErrors();
+        }
     }
 
     public function test_paste_text_shows_editable_draft(): void

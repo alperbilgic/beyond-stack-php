@@ -10,7 +10,9 @@ use App\Data\GoalContext;
 use App\Data\GoalInterpretationResult;
 use App\Data\LearnerContext;
 use App\Data\PersonalizedPathResult;
+use App\Data\PlannedStep;
 use App\Enums\LlmFailureReason;
+use App\Enums\PathGenerationMode;
 use App\Services\Llm\LlmClientInterface;
 use App\Services\Llm\LlmUnavailableException;
 
@@ -40,6 +42,16 @@ final class FakeLlmClient implements LlmClientInterface
         app()->instance(LlmClientInterface::class, $fake);
 
         return $fake;
+    }
+
+    /**
+     * A personalized result of the given steps, as a valid LLM answer has it:
+     * personalized mode and no fallback reason. The steps are used as given,
+     * so a fixture that should pass validation carries 3–5 instructions.
+     */
+    public static function steps(PlannedStep ...$steps): PersonalizedPathResult
+    {
+        return new PersonalizedPathResult(array_values($steps), PathGenerationMode::Personalized, null);
     }
 
     public function willExtract(CvExtractionResult $result): self

@@ -12,14 +12,19 @@
         gap: 0.5rem;
     }
 
-    .diff-list li > * + * {
+    .diff-list > li > * + * {
         margin-top: 0.25rem;
+    }
+
+    .diff-list h4 {
+        margin: 0;
+        font-size: 0.875rem;
     }
 </style>
 @endpush
 
 @section('content')
-    <div class="stack">
+    <div class="hero stack">
         <h1>{{ $heading }}</h1>
         <p><strong>{{ $goal->agreed_outcome ?? $goal->raw_input }}</strong></p>
         <p class="muted">Your path does not change until you apply this revision. Completed exercises keep their credit.</p>
@@ -125,6 +130,24 @@
                                 @endif
                                 <p>{{ $item['replacement']->exercise }}</p>
                                 <p class="muted">{{ $item['replacement']->rationale }}</p>
+                                @if ($item['instructionsChanged'])
+                                    <div class="grid">
+                                        @foreach (['old' => ['Old steps', $item['step']->instructionList()], 'new' => ['New steps', $item['replacement']->instructions]] as $version => [$versionLabel, $lines])
+                                            <div data-instructions-{{ $version }}>
+                                                <h4>{{ $versionLabel }}</h4>
+                                                @if ($lines !== [])
+                                                    <ol>
+                                                        @foreach ($lines as $line)
+                                                            <li>{{ $line }}</li>
+                                                        @endforeach
+                                                    </ol>
+                                                @else
+                                                    <p class="muted">No step-by-step instructions.</p>
+                                                @endif
+                                            </div>
+                                        @endforeach
+                                    </div>
+                                @endif
                                 @if ($item['criterionChanged'])
                                     <p>Done when: {{ $item['replacement']->completionCriterion }}</p>
                                     <p class="muted">Was: {{ $item['step']->completion_criterion }}</p>
