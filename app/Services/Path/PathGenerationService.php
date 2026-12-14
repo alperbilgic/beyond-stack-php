@@ -9,6 +9,7 @@ use App\Data\GoalContext;
 use App\Data\LearnerContext;
 use App\Data\LearnerSkillSnapshot;
 use App\Data\PersonalizedPathResult;
+use App\Enums\GoalStatus;
 use App\Enums\GoalType;
 use App\Enums\PathGenerationMode;
 use App\Enums\PathStatus;
@@ -20,6 +21,7 @@ use App\Models\LearnerSkill;
 use App\Models\LearningPath;
 use App\Services\Llm\LlmClientInterface;
 use App\Services\Llm\LlmUnavailableException;
+use Closure;
 use Illuminate\Contracts\Database\ConcurrencyErrorDetector;
 use Illuminate\Database\Connection;
 use Throwable;
@@ -35,6 +37,15 @@ final class PathGenerationService
 
     /** Back-off before the next try, multiplied by the try number. */
     private const BACKOFF_MS = 50;
+
+    /** Generations of one build before it gives up on a gap that keeps changing. */
+    private const BUILD_ROUNDS = 2;
+
+    /** The guarded build transaction found the goal completed. */
+    private const GOAL_COMPLETED = 'goal_completed';
+
+    /** The guarded build transaction found the goal or its gap changed since generation. */
+    private const GAP_CHANGED = 'gap_changed';
 
     public function __construct(
         private readonly LlmClientInterface $llm,
@@ -94,6 +105,105 @@ final class PathGenerationService
     }
 
     /**
+     * Builds the goal's path for Build my path. The candidate (LLM, then the
+     * basic fallback) is generated with no transaction open, because the LLM
+     * call can take seconds. One short transaction then re-reads the goal:
+     * an active path is returned unchanged, a completed goal gets nothing,
+     * and a goal or gap that changed since the candidate was generated is
+     * not persisted from it. Otherwise it persists the path and activates a
+     * draft goal. A changed gap is read again and generated from once more.
+     *
+     * @param  Closure(Goal): GapReport  $currentGap  reads the goal's gap as it is now, without writing
+     * @return LearningPath|null null when the goal is completed or its gap kept changing
+     */
+    public function build(Goal $g, GapReport $gap, Closure $currentGap): ?LearningPath
+    {
+        $existing = $g->activePath();
+        if ($existing !== null) {
+            return $existing;
+        }
+
+        $db = $g->getConnection();
+        $ownsTransaction = $db->transactionLevel() === 0;
+        $goal = $g;
+
+        for ($round = 1; $round <= self::BUILD_ROUNDS; $round++) {
+            if (self::goalStatus($goal->status) === GoalStatus::Completed) {
+                return null;
+            }
+
+            $context = $this->goalContext($goal);
+            $candidate = $this->candidate($goal, $gap);
+
+            /** @var LearningPath|string $result */
+            $result = retry(
+                $ownsTransaction ? self::PERSIST_ATTEMPTS : 1,
+                fn (): LearningPath|string => $this->inTransaction(
+                    $db,
+                    $ownsTransaction,
+                    fn (): LearningPath|string => $this->persistIfCurrent($goal, $gap, $context, $candidate, $currentGap),
+                ),
+                fn (int $attempt): int => self::BACKOFF_MS * $attempt,
+                fn (Throwable $e): bool => $this->concurrency->causedByConcurrencyError($e),
+            );
+
+            if ($result instanceof LearningPath) {
+                return $result;
+            }
+
+            if ($result === self::GOAL_COMPLETED) {
+                return null;
+            }
+
+            $goal = $goal->fresh() ?? $goal;
+            $gap = $currentGap($goal);
+        }
+
+        return null;
+    }
+
+    /**
+     * Runs inside the build transaction: persists the candidate only while
+     * the goal and its gap are still what it was generated from.
+     *
+     * @param  Closure(Goal): GapReport  $currentGap
+     */
+    private function persistIfCurrent(Goal $g, GapReport $gap, GoalContext $context, PersonalizedPathResult $candidate, Closure $currentGap): LearningPath|string
+    {
+        $goal = Goal::query()->whereKey($g->id)->firstOrFail();
+        if (self::goalStatus($goal->status) === GoalStatus::Completed) {
+            return self::GOAL_COMPLETED;
+        }
+
+        $active = $goal->activePath();
+        if ($active !== null) {
+            $this->activateDraft($goal);
+
+            return $active;
+        }
+
+        if ($this->goalContext($goal)->toArray() !== $context->toArray()
+            || $currentGap($goal)->toArray() !== $gap->toArray()) {
+            return self::GAP_CHANGED;
+        }
+
+        $path = $this->persist($goal, $candidate);
+        $this->activateDraft($goal);
+
+        return $path;
+    }
+
+    /**
+     * Only a draft becomes active, so a goal completed meanwhile stays completed.
+     */
+    private function activateDraft(Goal $goal): void
+    {
+        Goal::query()->whereKey($goal->id)
+            ->where('status', GoalStatus::Draft->value)
+            ->update(['status' => GoalStatus::Active->value]);
+    }
+
+    /**
      * A failed commit leaves Laravel's transaction level at zero but the
      * SQLite transaction open (Laravel rolls it back only when it retries
      * itself). Roll it back here, so that a retry can begin a new one and an
@@ -102,8 +212,22 @@ final class PathGenerationService
      */
     private function persistInTransaction(Connection $db, Goal $g, PersonalizedPathResult $candidate, bool $ownsTransaction): LearningPath
     {
+        return $this->inTransaction($db, $ownsTransaction, fn (): LearningPath => $this->persist($g, $candidate));
+    }
+
+    /**
+     * Runs the work in one transaction, cleaning up after a failed commit as
+     * described on persistInTransaction().
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $work
+     * @return T
+     */
+    private function inTransaction(Connection $db, bool $ownsTransaction, Closure $work): mixed
+    {
         try {
-            return $db->transaction(fn (): LearningPath => $this->persist($g, $candidate));
+            return $db->transaction($work);
         } catch (Throwable $e) {
             if ($ownsTransaction && $db->transactionLevel() === 0) {
                 $pdo = $db->getPdo();
@@ -201,6 +325,11 @@ final class PathGenerationService
     private static function intent(mixed $value): SkillIntent
     {
         return $value instanceof SkillIntent ? $value : SkillIntent::from((string) $value);
+    }
+
+    private static function goalStatus(mixed $value): GoalStatus
+    {
+        return $value instanceof GoalStatus ? $value : GoalStatus::from((string) $value);
     }
 
     private static function goalType(mixed $value): GoalType

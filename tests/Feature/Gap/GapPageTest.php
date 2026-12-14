@@ -4,6 +4,12 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Gap;
 
+use App\Data\CvExtractionResult;
+use App\Data\GapReport;
+use App\Data\GoalContext;
+use App\Data\GoalInterpretationResult;
+use App\Data\LearnerContext;
+use App\Data\PersonalizedPathResult;
 use App\Enums\GapStatus;
 use App\Enums\GoalStatus;
 use App\Enums\LlmFailureReason;
@@ -16,9 +22,13 @@ use App\Models\GoalRequirement;
 use App\Models\Learner;
 use App\Models\LearnerSkill;
 use App\Models\LearningPath;
+use App\Models\LearningStep;
 use App\Models\Skill;
 use App\Models\SkillProposal;
+use App\Services\Gap\GapEditService;
 use App\Services\Gap\GapService;
+use App\Services\Llm\LlmClientInterface;
+use App\Services\Llm\LlmUnavailableException;
 use App\Services\Path\PathGenerationService;
 use App\Services\Path\ProgressService;
 use App\Support\CurrentLearner;
@@ -28,6 +38,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Sleep;
 use PDO;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class GapPageTest extends TestCase
@@ -487,6 +498,112 @@ class GapPageTest extends TestCase
             DB::setDefaultConnection($default);
             @unlink($file);
         }
+    }
+
+    /**
+     * Another tab edits the gap while Build my path generates the exercises:
+     * it narrows the outcome (the create requirement is deleted) or excludes
+     * the create requirement (the row stays). Neither ends up as a step.
+     *
+     * @return array<string, array{string}>
+     */
+    public static function gapEditsDuringGeneration(): array
+    {
+        return ['narrowed outcome' => ['narrow'], 'excluded requirement' => ['exclude']];
+    }
+
+    #[DataProvider('gapEditsDuringGeneration')]
+    public function test_a_gap_edit_during_generation_never_persists_a_stale_step(string $edit): void
+    {
+        $learner = $this->learner();
+        $goal = $this->goalFor($learner, self::TASK_API);
+        $this->get(route('gap.show', $goal))->assertOk();
+        $create = $this->requirement($goal, 'laravel:create-endpoint');
+        $calls = 0;
+        $this->app->instance(LlmClientInterface::class, new class(function () use (&$calls, $edit, $goal, $create): void {
+            if (++$calls === 1) {
+                $edits = app(GapEditService::class);
+                $edit === 'narrow'
+                    ? $edits->narrowOutcome($goal->refresh(), 'Build a Laravel API that lists tasks.')
+                    : $edits->exclude($create->refresh());
+            }
+        }) implements LlmClientInterface
+        {
+
+            /** @param \Closure(): void $onPersonalize */
+            public function __construct(private readonly \Closure $onPersonalize) {}
+
+            public function extractProfileFromCv(string $cvText, array $catalogSkills): CvExtractionResult
+            {
+                throw new LlmUnavailableException(LlmFailureReason::Disabled);
+            }
+
+            public function interpretGoal(string $rawGoal, array $selectedSkills, array $catalogSkills): GoalInterpretationResult
+            {
+                throw new LlmUnavailableException(LlmFailureReason::Disabled);
+            }
+
+            public function personalizePath(LearnerContext $context, GoalContext $goal, GapReport $gap): PersonalizedPathResult
+            {
+                ($this->onPersonalize)();
+
+                throw new LlmUnavailableException(LlmFailureReason::Disabled);
+            }
+        });
+
+        $this->post(route('path.build', $goal))->assertRedirect(route('path.show', $goal));
+
+        $this->assertSame(2, $calls, 'The path was not generated again from the edited gap.');
+        $path = $goal->paths()->sole();
+        $keys = $path->steps()->pluck('outcome_key')->all();
+        $this->assertNotEmpty($keys);
+        $this->assertNotContains('laravel:create-endpoint', $keys);
+        $this->assertSame(0, LearningStep::query()->where('goal_requirement_id', $create->id)->count());
+        $this->assertSame(GoalStatus::Active, $goal->refresh()->status);
+    }
+
+    public function test_a_gap_that_keeps_changing_returns_the_learner_to_the_gap(): void
+    {
+        $learner = $this->learner();
+        $goal = $this->goalFor($learner, self::TASK_API);
+        $this->get(route('gap.show', $goal))->assertOk();
+        $create = $this->requirement($goal, 'laravel:create-endpoint');
+        $calls = 0;
+        $this->app->instance(LlmClientInterface::class, new class(function () use (&$calls, $create): void {
+            // Another tab flips the create requirement during every generation.
+            $edits = app(GapEditService::class);
+            ++$calls % 2 === 1 ? $edits->exclude($create->refresh()) : $edits->restore($create->refresh());
+        }) implements LlmClientInterface
+        {
+
+            /** @param \Closure(): void $onPersonalize */
+            public function __construct(private readonly \Closure $onPersonalize) {}
+
+            public function extractProfileFromCv(string $cvText, array $catalogSkills): CvExtractionResult
+            {
+                throw new LlmUnavailableException(LlmFailureReason::Disabled);
+            }
+
+            public function interpretGoal(string $rawGoal, array $selectedSkills, array $catalogSkills): GoalInterpretationResult
+            {
+                throw new LlmUnavailableException(LlmFailureReason::Disabled);
+            }
+
+            public function personalizePath(LearnerContext $context, GoalContext $goal, GapReport $gap): PersonalizedPathResult
+            {
+                ($this->onPersonalize)();
+
+                throw new LlmUnavailableException(LlmFailureReason::Disabled);
+            }
+        });
+
+        $this->post(route('path.build', $goal))
+            ->assertRedirect(route('gap.show', $goal))
+            ->assertSessionHas('status', 'Your gap changed while your path was being built. Check it and choose Build my path again.');
+
+        $this->assertSame(2, $calls);
+        $this->assertSame(0, $goal->paths()->count());
+        $this->assertSame(GoalStatus::Draft, $goal->refresh()->status);
     }
 
     public function test_build_my_path_needs_an_outcome(): void

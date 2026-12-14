@@ -93,20 +93,14 @@ final class GapController extends Controller
         $db = $goalModel->getConnection();
         $report = $this->retryOnContention($db, fn (): GapReport => $this->gap->recalculate($goalModel));
 
-        // The completion check, the generation and the activation share one
-        // transaction, so a repeat submission that overlaps the completion of
-        // the path neither adds a second path nor reopens the goal.
-        $this->retryOnContention($db, fn () => $db->transaction(function () use ($goalModel, $report): void {
-            $current = Goal::query()->whereKey($goalModel->id)->firstOrFail();
-            if (self::goalStatus($current->status) === GoalStatus::Completed) {
-                return;
-            }
+        // Generated outside any transaction, persisted only while the goal is
+        // not completed and its gap is still the one the exercises came from.
+        $path = $this->paths->build($goalModel, $report, fn (Goal $g): GapReport => $this->gap->report($g));
 
-            $this->paths->generate($current, $report);
-            Goal::query()->whereKey($current->id)
-                ->where('status', GoalStatus::Draft->value)
-                ->update(['status' => GoalStatus::Active->value]);
-        }));
+        if ($path === null && self::goalStatus($goalModel->refresh()->status) !== GoalStatus::Completed) {
+            return redirect()->route('gap.show', $goalModel)
+                ->with('status', 'Your gap changed while your path was being built. Check it and choose Build my path again.');
+        }
 
         return redirect()->route('path.show', $goalModel);
     }
@@ -131,7 +125,7 @@ final class GapController extends Controller
         $landing = $this->requirementForTarget($goal, $skill);
         $report = $this->edits->addTarget($goal, $skill);
 
-        $status = $landing !== null && self::gapStatus($landing->gap_status) === GapStatus::Excluded
+        $status = $landing !== null && $this->isExcludedAfterEdit($report, $landing)
             ? self::labelOf($report, $landing).' is already part of this goal but out of scope. Use Restore to bring it back.'
             : "{$skill->name} is now part of this goal.";
 
@@ -237,6 +231,23 @@ final class GapController extends Controller
         }
 
         return $goal->requirements()->where('capability_key', $key)->orderBy('id')->first();
+    }
+
+    /**
+     * The landing requirement's status as the edit left it: from the edit's
+     * report, else (a target the report hides) from the stored row.
+     */
+    private function isExcludedAfterEdit(GapReport $report, GoalRequirement $landing): bool
+    {
+        foreach ($report->items as $item) {
+            if ($item->requirementId === $landing->id) {
+                return $item->status === GapStatus::Excluded;
+            }
+        }
+
+        $row = $landing->fresh();
+
+        return $row !== null && self::gapStatus($row->gap_status) === GapStatus::Excluded;
     }
 
     /**
