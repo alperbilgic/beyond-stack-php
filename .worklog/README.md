@@ -111,4 +111,4 @@ Key architectural and product decisions made while building this solution, linke
 - **Why:** Learners can use the time they have today and continue without a missed-day penalty when they return.
 - **Agent's role:** Logged the extension specified in engineering spec §3.6 ahead of its implementation in the final step, as scheduled in D11.
 - **Commits:** see `git log --grep='Decision: D7'`
-- **Looking back:** Added after the core path work as a split made only on screen, so stored steps and completed credit stay as they are.
+- **Looking back:** Focused tests check that the split leaves step minutes and status alone and copes with no step left. The catch: compute the focus before recording the visit, or "Welcome back" is lost.
