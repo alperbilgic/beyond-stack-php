@@ -1,0 +1,5 @@
+Django API Builder
+
+Built and maintained REST APIs with Django and SQL for four years.
+Implemented task-tracker endpoints with Python and Django.
+Designed SQL queries and migrations for the tracker.

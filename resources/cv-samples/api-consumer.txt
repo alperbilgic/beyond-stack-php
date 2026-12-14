@@ -1,0 +1,4 @@
+API Consumer
+
+Developed frontend components with JavaScript and React.
+Consumed REST APIs from the frontend and used the JSON responses to display tasks.
