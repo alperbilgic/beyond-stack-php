@@ -2,11 +2,30 @@
 
 @section('title', 'Edit goal')
 
+@push('styles')
+<style>
+    .original-goal {
+        white-space: pre-line;
+        overflow-wrap: anywhere;
+    }
+</style>
+@endpush
+
 @section('content')
-    <h1>Edit goal</h1>
+    <div class="page-header">
+        <div>
+            <h1>Edit goal</h1>
+            <p class="muted">Change the outcome, then preview what happens to your path.</p>
+        </div>
+        @if ($goal->status === \App\Enums\GoalStatus::Completed)
+            <x-badge tone="success">Completed</x-badge>
+        @else
+            <x-badge tone="primary">Under way</x-badge>
+        @endif
+    </div>
 
     <x-card title="Your original goal">
-        <p>{{ $goal->raw_input }}</p>
+        <p class="original-goal">{{ $goal->raw_input }}</p>
     </x-card>
 
     <x-card title="What you will be able to show">
@@ -36,6 +55,7 @@
 
             <div class="form-field">
                 <label for="scope_notes">Scope notes (optional)</label>
+                <span class="muted">What to include or leave out.</span>
                 <textarea id="scope_notes" name="scope_notes" rows="2" maxlength="2000">{{ $scopeText }}</textarea>
             </div>
 

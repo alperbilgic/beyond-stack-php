@@ -104,6 +104,21 @@ class ProfileEditTest extends TestCase
             ->assertSee(route('profile.import'));
     }
 
+    public function test_profile_summary_is_a_short_secondary_note(): void
+    {
+        $this->learner->update(['experience_summary' => 'Four years of fictional backend work.']);
+        $this->learnerSkill($this->learner, 'PHP');
+
+        $document = new \DOMDocument;
+        @$document->loadHTML('<?xml encoding="utf-8">'.$this->get(route('profile.show'))->assertOk()->getContent());
+        $xpath = new \DOMXPath($document);
+        $note = '//h2[normalize-space()="Your skills"]/following::*[contains(concat(" ", @class, " "), " profile-summary ")]';
+
+        $this->assertSame(1.0, $xpath->evaluate("count({$note})"));
+        $this->assertStringContainsString('Four years of fictional backend work.', (string) $xpath->evaluate("string({$note})"));
+        $this->assertSame(1, substr_count((string) $document->textContent, 'Four years of fictional backend work.'));
+    }
+
     public function test_long_and_unlisted_names_are_shown(): void
     {
         $name = str_repeat('Unbroken', 30);

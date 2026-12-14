@@ -8,6 +8,24 @@
         white-space: pre-line;
     }
 
+    .skill-pills {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.35rem;
+        padding: 0;
+        list-style: none;
+    }
+
+    /* Long unlisted skill names must wrap at 360 px. */
+    .skill-pills li {
+        min-width: 0;
+    }
+
+    .skill-pills .badge {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
     .skill-picker {
         max-height: 20rem;
         overflow-y: auto;
@@ -21,6 +39,8 @@
         align-items: center;
         gap: 0.5rem;
         font-weight: 400;
+        min-width: 0;
+        overflow-wrap: anywhere;
     }
 
     .skill-picker input {
@@ -30,7 +50,12 @@
 @endpush
 
 @section('content')
-    <h1>Your outcome</h1>
+    <div class="page-header">
+        <div>
+            <h1>Your outcome</h1>
+            <p class="muted">Agree on the result you will be able to show.</p>
+        </div>
+    </div>
 
     @if ($unavailableNotice !== null)
         <x-alert type="warning">{{ $unavailableNotice }}</x-alert>
@@ -67,6 +92,7 @@
 
                 <div class="form-field">
                     <label for="scope_notes">Scope notes (optional)</label>
+                    <span class="muted">What to include or leave out.</span>
                     <textarea id="scope_notes" name="scope_notes" rows="2" maxlength="2000">{{ $scopeText }}</textarea>
                 </div>
 
@@ -75,9 +101,9 @@
                     @if ($selectedSkills->isEmpty())
                         <p class="muted">No skills selected.</p>
                     @else
-                        <ul>
+                        <ul class="skill-pills">
                             @foreach ($selectedSkills as $requirement)
-                                <li>{{ $requirement->skill?->name ?? $requirement->custom_skill_name }}</li>
+                                <li><x-badge tone="primary">{{ $requirement->skill?->name ?? $requirement->custom_skill_name }}</x-badge></li>
                             @endforeach
                         </ul>
                     @endif
@@ -121,9 +147,9 @@
                 @if ($selectedSkills->isEmpty())
                     <p class="muted">No skills selected.</p>
                 @else
-                    <ul>
+                    <ul class="skill-pills">
                         @foreach ($selectedSkills as $requirement)
-                            <li>{{ $requirement->skill?->name ?? $requirement->custom_skill_name }}</li>
+                            <li><x-badge tone="primary">{{ $requirement->skill?->name ?? $requirement->custom_skill_name }}</x-badge></li>
                         @endforeach
                     </ul>
                 @endif

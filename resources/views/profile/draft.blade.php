@@ -6,7 +6,7 @@
 <style>
     /* Long unbroken skill names must wrap at 360 px instead of widening the page. */
     .profile-skill,
-    .profile-skill h3 {
+    .profile-skill h2 {
         min-width: 0;
         overflow-wrap: anywhere;
     }
@@ -25,8 +25,12 @@
         };
     @endphp
 
-    <h1>Review your profile</h1>
-    <p class="muted">Correct anything that is wrong. A level you do not know can stay Unknown. If you replace a skill, choose its level again: the old suggestion is not carried over.</p>
+    <div class="page-header">
+        <div>
+            <h1>Review your profile</h1>
+            <p class="muted">Correct anything that is wrong. A level you do not know can stay Unknown. If you replace a skill, choose its level again: the old suggestion is not carried over.</p>
+        </div>
+    </div>
 
     @if ($usedFallback)
         <x-alert type="info">Skills were matched without the AI assistant.</x-alert>
@@ -45,8 +49,8 @@
         </datalist>
 
         @foreach ($rows as $index => $row)
-            <section class="step stack profile-skill">
-                <h3>
+            <x-card class="profile-skill">
+                <h2 class="card-title">
                     {{ $row['name'] }}
                     @if ($row['inCatalog'])
                         <x-badge tone="success">Catalog match</x-badge>
@@ -56,7 +60,7 @@
                     @if ($row['isTarget'])
                         <x-badge tone="info">I want to learn this</x-badge>
                     @endif
-                </h3>
+                </h2>
 
                 <div class="grid">
                     <div class="form-field">
@@ -76,7 +80,7 @@
                 <p class="muted">{{ $row['evidence'] === null ? 'No excerpt from the CV is kept for this skill.' : 'Evidence: '.$row['evidence'] }}</p>
 
                 <label><input type="checkbox" name="skills[{{ $index }}][remove]" value="1" @checked($prior("skills.$index.remove"))> Remove</label>
-            </section>
+            </x-card>
         @endforeach
 
         <x-card title="Add a skill">
@@ -102,7 +106,8 @@
         <x-card title="Experience">
             <div class="form-field">
                 <label for="experience_summary">Experience notes</label>
-                <textarea id="experience_summary" name="experience_summary" rows="6" maxlength="5000">{{ $prior('experience_summary', $summary) }}</textarea>
+                <textarea id="experience_summary" name="experience_summary" rows="6" maxlength="5000" aria-describedby="experience_summary-help">{{ $prior('experience_summary', $summary) }}</textarea>
+                <span id="experience_summary-help" class="muted">A short note on what you have built. Up to 5,000 characters.</span>
             </div>
         </x-card>
 
