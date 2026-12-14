@@ -298,6 +298,7 @@ class LearnerSwitchTest extends TestCase
     public function test_dashboard_reads_one_snapshot_when_a_step_is_completed_meanwhile(): void
     {
         $this->onFileDatabase(function (): void {
+            $this->assertTrue(Skill::query()->exists(), 'The file database has the skill catalog.');
             $learner = Learner::factory()->create();
             $goal = $this->goalFor($learner);
             $path = LearningPath::factory()->for($goal)->create();
@@ -493,6 +494,7 @@ class LearnerSwitchTest extends TestCase
         try {
             config(['database.default' => 'reader']);
             Artisan::call('migrate', ['--database' => 'reader', '--force' => true]);
+            $this->seed(SkillCatalogSeeder::class);
             $scenario();
         } finally {
             config(['database.default' => $default]);
