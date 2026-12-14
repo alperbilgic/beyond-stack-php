@@ -18,7 +18,6 @@ use App\Models\LearningPath;
 use App\Models\LearningStep;
 use App\Models\Skill;
 use App\Services\Gap\GapService;
-use App\Services\Path\PlannedStepValidator;
 use App\Support\CurrentLearner;
 use Database\Seeders\LearnerSeeder;
 use Database\Seeders\SkillCatalogSeeder;
@@ -65,7 +64,7 @@ final class V2UxAcceptanceTest extends TestCase
         $this->assertSame(PathGenerationMode::BasicFallback, $path->generation_mode);
         $this->assertSame(LlmFailureReason::Disabled->value, $path->fallback_reason);
         $this->assertGuidedSteps($path);
-        $this->assertNextExerciseIsGuided($goal, $path->steps()->firstOrFail());
+        $this->assertEveryStepIsRendered($goal, $path);
     }
 
     public function test_guided_steps_in_personalized_mode(): void
@@ -93,7 +92,7 @@ final class V2UxAcceptanceTest extends TestCase
             array_map(fn (PlannedStep $s): array => $s->instructions, $planned),
             $path->steps()->get()->map(fn (LearningStep $s): array => $s->instructionList())->all(),
         );
-        $this->assertNextExerciseIsGuided($goal, $path->steps()->firstOrFail());
+        $this->assertEveryStepIsRendered($goal, $path);
     }
 
     public function test_invalid_llm_instructions_fall_back_to_basic_path(): void
@@ -226,17 +225,37 @@ final class V2UxAcceptanceTest extends TestCase
         $path = $this->buildPath($goal);
         $next = $path->steps()->firstOrFail();
 
+        $minutes = (int) $path->steps()->sum('estimated_minutes');
+        $total = $path->steps()->count();
+
         // The dashboard: outcome, target skill, progress, next step, then the profile.
         $home = $this->page(route('home'));
         $this->assertInOrder($home, [
-            self::TASK_API, 'Skills to master', '>Laravel</li>', 'class="progress', e($next->title), 'skills in your profile',
+            self::TASK_API, 'Skills to master', 'role="progressbar"', e($next->title), 'skills in your profile',
         ]);
+        $xpath = $this->xpath($home);
+        $this->assertSame(['Laravel'], $this->texts($xpath, '//ul[contains(@class, "tag-list")]/li'));
+        $this->assertProgressBar($xpath, $total, $minutes);
+        $card = '//div['.$this->hasClass('step-next').']';
+        $this->assertSame($next->title, trim((string) $xpath->evaluate("string({$card}//strong)")));
+        $this->assertStringContainsString($next->exercise, (string) $xpath->evaluate("string({$card})"));
+        $this->assertStringContainsString('Laravel', (string) $xpath->evaluate("string({$card})"));
+        $this->assertSame(['Open path'], $this->texts($xpath, '//a[@href="'.route('path.show', $goal).'" and '.$this->hasClass('btn-primary').']'));
 
         // The path: the same lead, with prior experience as a short note after the exercise.
         $page = $this->page(route('path.show', $goal));
         $this->assertInOrder($page, [
-            self::TASK_API, 'class="progress', 'id="next-exercise"', e($next->title), 'What counted toward this goal',
+            self::TASK_API, 'role="progressbar"', 'id="next-exercise"', e($next->title), 'What counted toward this goal',
         ]);
+        $xpath = $this->xpath($page);
+        $this->assertProgressBar($xpath, $total, $minutes);
+        $spotlight = '//*[@id="next-exercise"]';
+        $this->assertSame([$next->title], $this->texts($xpath, $spotlight.'//h3'));
+        $this->assertContains('Laravel', $this->texts($xpath, $spotlight.'//*['.$this->hasClass('badge').']'));
+        $this->assertSame(
+            ['Mark complete'],
+            $this->texts($xpath, $spotlight.'//form[@action="'.route('steps.complete', $next).'"]//button[@type="submit"]'),
+        );
     }
 
     public function test_gap_page_keeps_all_four_states(): void
@@ -261,6 +280,27 @@ final class V2UxAcceptanceTest extends TestCase
             'id="gap-covered"', 'id="gap-out-of-scope"',
         ]);
         $xpath = $this->xpath($html);
+        $sections = [
+            'gap-to-practice' => ['laravel:list-endpoint' => 'Laravel', 'laravel:create-endpoint' => 'Laravel'],
+            'gap-needs-clarification' => ['http:request-basics' => 'REST API'],
+            'gap-covered' => ['sql:task-storage' => 'SQL'],
+            'gap-out-of-scope' => ['auth:restrict-access' => 'JWT'],
+        ];
+        foreach ($sections as $section => $expected) {
+            $rows = [];
+            foreach ($expected as $key => $label) {
+                $rows['requirement-'.$goal->requirements()->where('capability_key', $key)->sole()->id] = $label;
+            }
+            $shown = [];
+            foreach ($xpath->query('//*[@id="'.$section.'"]//article') as $article) {
+                $this->assertInstanceOf(DOMElement::class, $article);
+                $shown[$article->getAttribute('id')] = trim((string) $xpath->evaluate('string(.//h3)', $article));
+            }
+            $this->assertEqualsCanonicalizing(array_keys($rows), array_keys($shown), $section);
+            foreach ($rows as $row => $label) {
+                $this->assertSame($label, $shown[$row], $section);
+            }
+        }
         $restore = route('gap.restore', [$goal, $auth->id]);
         $button = '//*[@id="requirement-'.$auth->id.'"]//form[@action="'.$restore.'"]//button';
         $this->assertSame(['Restore'], $this->texts($xpath, '//*[@id="gap-out-of-scope"]'.$button));
@@ -390,15 +430,48 @@ final class V2UxAcceptanceTest extends TestCase
             foreach (['fonts.googleapis', 'cdn.', 'unpkg', 'jsdelivr'] as $needle) {
                 $this->assertStringNotContainsString($needle, $html);
             }
-            // Every stylesheet, script and image comes from the app itself.
-            foreach ($this->xpath($html)->query('//link/@href | //script/@src | //img/@src') as $url) {
-                $this->assertStringStartsWith(url('/').'/', (string) $url->nodeValue);
+            // Every stylesheet, script, image and style source comes from the app itself.
+            $xpath = $this->xpath($html);
+            foreach ($xpath->query('//link/@href | //script/@src | //img/@src | //source/@src | //iframe/@src') as $url) {
+                $this->assertSameOrigin((string) $url->nodeValue);
+            }
+            foreach ($xpath->query('//style | //@style') as $style) {
+                $this->assertStyleIsSelfContained((string) $style->textContent);
             }
         }
 
         $css = (string) file_get_contents(public_path('css/app.css'));
-        foreach (['@import url(', 'fonts.googleapis', 'cdn.', 'unpkg', 'jsdelivr'] as $needle) {
+        $this->assertStyleIsSelfContained($css);
+        foreach (['fonts.googleapis', 'cdn.', 'unpkg', 'jsdelivr'] as $needle) {
             $this->assertStringNotContainsString($needle, $css);
+        }
+    }
+
+    /**
+     * A relative URL resolves against the page, so only one that names a
+     * scheme or a host can leave the app. A data: URL carries its own content.
+     */
+    private function assertSameOrigin(string $url): void
+    {
+        $url = trim($url);
+        if (str_starts_with($url, 'data:') || preg_match('#^([a-z][a-z0-9+.-]*:|//)#i', $url) !== 1) {
+            return;
+        }
+
+        $origin = fn (string $value): array => [
+            parse_url($value, PHP_URL_SCHEME) ?? parse_url(url('/'), PHP_URL_SCHEME),
+            parse_url($value, PHP_URL_HOST),
+            parse_url($value, PHP_URL_PORT),
+        ];
+        $this->assertSame($origin(url('/')), $origin($url), "External URL: {$url}");
+    }
+
+    private function assertStyleIsSelfContained(string $css): void
+    {
+        $this->assertStringNotContainsString('@import', $css);
+        preg_match_all('/url\(\s*["\']?([^"\')]*)/i', $css, $urls);
+        foreach ($urls[1] as $url) {
+            $this->assertSameOrigin($url);
         }
     }
 
@@ -454,33 +527,72 @@ final class V2UxAcceptanceTest extends TestCase
         );
     }
 
+    /**
+     * The rule of spec V2 §7, restated here so that a relaxed production rule
+     * fails: 3 to 5 trimmed, nonblank, unnumbered strings.
+     */
     private function assertGuidedSteps(LearningPath $path): void
     {
         $steps = $path->steps()->get();
         $this->assertNotEmpty($steps);
         foreach ($steps as $step) {
-            $this->assertTrue(
-                PlannedStepValidator::instructionsAreValid($step->instructionList()),
-                "{$step->outcome_key} needs 3 to 5 unnumbered instructions.",
-            );
+            $instructions = $step->instructions;
+            $this->assertIsArray($instructions, $step->outcome_key);
+            $this->assertGreaterThanOrEqual(3, count($instructions), $step->outcome_key);
+            $this->assertLessThanOrEqual(5, count($instructions), $step->outcome_key);
+            foreach ($instructions as $instruction) {
+                $this->assertIsString($instruction);
+                $this->assertNotSame('', $instruction, $step->outcome_key);
+                $this->assertSame(trim($instruction), $instruction, $step->outcome_key);
+                $this->assertDoesNotMatchRegularExpression('/^(\(?\d+[.):]|[-*+•‣◦▪–—·])/u', $instruction);
+                $this->assertNotSame($step->exercise, $instruction);
+                $this->assertNotSame($step->completion_criterion, $instruction);
+            }
         }
     }
 
     /**
-     * The next exercise lists its instructions in an <ol>, apart from the mission and the criterion.
+     * The next exercise and every upcoming step list their instructions in an
+     * <ol>, apart from the mission and the criterion.
      */
-    private function assertNextExerciseIsGuided(Goal $goal, LearningStep $step): void
+    private function assertEveryStepIsRendered(Goal $goal, LearningPath $path): void
     {
         $xpath = $this->xpath($this->page(route('path.show', $goal)));
+        $steps = $path->steps()->get();
+        $this->assertGreaterThan(1, $steps->count(), 'There is an upcoming step to check.');
+        $next = $steps->firstOrFail();
         $spotlight = '//*[@id="next-exercise"]';
 
-        $this->assertSame($step->instructionList(), $this->texts($xpath, $spotlight.'//ol[@data-step-instructions]/li'));
-        $this->assertSame($step->exercise, trim((string) $xpath->evaluate("string({$spotlight}//*[@data-step-mission])")));
+        $this->assertSame($next->instructions, $this->texts($xpath, $spotlight.'//ol[@data-step-instructions]/li'));
+        $this->assertSame($next->exercise, trim((string) $xpath->evaluate("string({$spotlight}//*[@data-step-mission])")));
         $this->assertStringContainsString(
-            $step->completion_criterion,
+            $next->completion_criterion,
             (string) $xpath->evaluate("string({$spotlight}//*[@data-step-criterion])"),
         );
         $this->assertCount(0, $xpath->query($spotlight.'//ol[@data-step-instructions]//*[@data-step-mission or @data-step-criterion]'));
+
+        foreach ($steps->skip(1) as $step) {
+            $this->assertSame(
+                $step->instructions,
+                $this->texts($xpath, '//*[@id="step-'.$step->id.'"]//ol/li'),
+                $step->outcome_key,
+            );
+        }
+    }
+
+    private function assertProgressBar(DOMXPath $xpath, int $total, int $minutes): void
+    {
+        $bar = '//*[@role="progressbar"]';
+        $this->assertCount(1, $xpath->query($bar));
+        $this->assertSame('0', $xpath->evaluate("string({$bar}/@aria-valuenow)"));
+        $this->assertSame((string) $total, $xpath->evaluate("string({$bar}/@aria-valuemax)"));
+        $this->assertSame("0 of {$total} done, {$minutes} min left", $xpath->evaluate("string({$bar}/@aria-valuetext)"));
+        $this->assertCount(1, $xpath->query($bar.'/div['.$this->hasClass('progress').']/div['.$this->hasClass('progress-bar').']'));
+    }
+
+    private function hasClass(string $class): string
+    {
+        return 'contains(concat(" ", normalize-space(@class), " "), " '.$class.' ")';
     }
 
     private function assertCurrentStage(string $label, string $url): void
