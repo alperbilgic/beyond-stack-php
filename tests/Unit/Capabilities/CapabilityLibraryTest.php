@@ -217,7 +217,8 @@ class CapabilityLibraryTest extends TestCase
         $this->assertSame(['Docker'], $generic->catalogSkillNames);
         $this->assertNotNull($generic->exercise(ExerciseVariant::Practice));
         $this->assertNotNull($generic->exercise(ExerciseVariant::Intro));
-        $this->assertSame('skill:nodejs', $this->lib->genericFor('Node.js')->key);
+        $this->assertStringStartsWith('skill:nodejs--', $this->lib->genericFor('Node.js')->key);
+        $this->assertSame('skill:nodejs', $this->lib->genericFor('NodeJS')->key);
 
         $custom = $this->lib->customFor('Htmx', 'Render a task list with htmx');
         $this->assertSame('custom:htmx', $custom->key);
@@ -230,13 +231,40 @@ class CapabilityLibraryTest extends TestCase
         $this->assertStringContainsString('Render a task list with htmx', $practice->exercise);
     }
 
-    public function test_symbol_skills_get_distinct_keys(): void
+    public function test_plain_names_keep_plain_keys(): void
     {
-        $this->assertSame('skill:c-plus-plus', $this->lib->genericFor('C++')->key);
-        $this->assertSame('skill:c-sharp', $this->lib->genericFor('C#')->key);
-        $this->assertSame('skill:net', $this->lib->genericFor('.NET')->key);
-        $this->assertSame('custom:c-plus-plus', $this->lib->customFor('C++', 'Ship it')->key);
-        $this->assertSame('custom:c-sharp', $this->lib->customFor('C#', 'Ship it')->key);
+        $this->assertSame('skill:docker', $this->lib->genericFor('Docker')->key);
+        $this->assertSame('skill:automation-testing', $this->lib->genericFor('Automation Testing')->key);
+        $this->assertSame('custom:htmx', $this->lib->customFor('Htmx', 'Ship it')->key);
+    }
+
+    public function test_keys_ignore_case_and_surrounding_whitespace(): void
+    {
+        $this->assertSame($this->lib->customFor('Htmx', 'Ship it')->key, $this->lib->customFor('  HTMX ', 'Ship it')->key);
+        $this->assertSame($this->lib->genericFor('C++')->key, $this->lib->genericFor('c++')->key);
+        $this->assertSame(
+            $this->lib->genericFor('Automation Testing')->key,
+            $this->lib->genericFor('automation   testing')->key,
+        );
+    }
+
+    public function test_symbol_skills_get_readable_distinct_keys(): void
+    {
+        $this->assertStringStartsWith('skill:c-plus-plus--', $this->lib->genericFor('C++')->key);
+        $this->assertStringStartsWith('skill:c-sharp--', $this->lib->genericFor('C#')->key);
+        $this->assertStringStartsWith('custom:c-plus-plus--', $this->lib->customFor('C++', 'Ship it')->key);
+    }
+
+    public function test_distinct_pending_targets_get_distinct_keys(): void
+    {
+        $names = ['C', 'C--', 'C-', 'C++', 'C#', 'C+', 'Node.js', 'NodeJS', 'Node js', 'foo-bar', 'foo bar', 'foo_bar', '.NET', 'NET', '!!!', '???'];
+
+        $keys = array_map(fn (string $n) => $this->lib->customFor($n, 'Ship it')->key, $names);
+
+        $this->assertSame($keys, array_values(array_unique($keys)));
+        foreach ($keys as $key) {
+            $this->assertMatchesRegularExpression('/^custom:[a-z0-9]+(-[a-z0-9]+)*(--[0-9a-f]{10})?$/', $key);
+        }
     }
 
     public function test_every_catalog_skill_gets_a_distinct_generic_key(): void

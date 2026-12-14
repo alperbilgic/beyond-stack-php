@@ -461,13 +461,25 @@ final class CapabilityLibrary
     }
 
     /**
-     * The one slug rule for skill-backed outcome keys. "+" and "#" are spelled
-     * out so C++ and C# stay distinct; an all-symbol name falls back to a hash.
+     * The one slug rule for skill-backed and custom outcome keys. Names that
+     * differ only in case or whitespace share a key; any other difference
+     * gives a different key.
+     *
+     * A plain name (lower-case letters and digits separated by single spaces)
+     * keeps its readable slug: "Docker" is "docker". Any other name gets a
+     * readable part plus "--" and a hash of the normalized name: "C++" is
+     * "c-plus-plus--<hash>", so "C" and "C--" stay distinct. A plain slug never
+     * contains "--", so the two forms cannot collide.
      */
     private function slug(string $name): string
     {
-        $slug = Str::slug(strtr($name, ['+' => ' plus ', '#' => ' sharp ']));
+        $normalized = (string) preg_replace('/\s+/u', ' ', mb_strtolower(trim($name)));
+        if (preg_match('/^[a-z0-9]+( [a-z0-9]+)*$/', $normalized) === 1) {
+            return str_replace(' ', '-', $normalized);
+        }
 
-        return $slug !== '' ? $slug : substr(sha1(mb_strtolower($name)), 0, 8);
+        $readable = Str::slug(strtr($normalized, ['+' => ' plus ', '#' => ' sharp ']));
+
+        return ($readable !== '' ? $readable : 'name').'--'.substr(sha1($normalized), 0, 10);
     }
 }
