@@ -248,11 +248,23 @@ class CapabilityLibraryTest extends TestCase
         );
     }
 
-    public function test_symbol_skills_get_readable_distinct_keys(): void
+    public function test_symbol_skills_get_readable_reversible_keys(): void
     {
-        $this->assertStringStartsWith('skill:c-plus-plus--', $this->lib->genericFor('C++')->key);
-        $this->assertStringStartsWith('skill:c-sharp--', $this->lib->genericFor('C#')->key);
-        $this->assertStringStartsWith('custom:c-plus-plus--', $this->lib->customFor('C++', 'Ship it')->key);
+        $this->assertSame('skill:c-plus-plus--'.bin2hex('c++'), $this->lib->genericFor('C++')->key);
+        $this->assertSame('skill:c-sharp--'.bin2hex('c#'), $this->lib->genericFor('C#')->key);
+        $this->assertSame('custom:c--'.bin2hex('c--'), $this->lib->customFor('C--', 'Ship it')->key);
+        $this->assertSame('custom:name--'.bin2hex('!!!'), $this->lib->customFor('!!!', 'Ship it')->key);
+    }
+
+    public function test_non_plain_keys_decode_to_the_normalized_name(): void
+    {
+        foreach (['C++', 'Node.js', '  Foo   Bar!  ', 'Café', '.NET Core', 'C--'] as $name) {
+            $key = $this->lib->customFor($name, 'Ship it')->key;
+            $this->assertMatchesRegularExpression('/--([0-9a-f]+)$/', $key, $name);
+            $encoded = substr($key, (int) strrpos($key, '--') + 2);
+            $normalized = (string) preg_replace('/\\s+/u', ' ', mb_strtolower(trim($name)));
+            $this->assertSame($normalized, hex2bin($encoded), $name);
+        }
     }
 
     public function test_distinct_pending_targets_get_distinct_keys(): void
@@ -263,7 +275,7 @@ class CapabilityLibraryTest extends TestCase
 
         $this->assertSame($keys, array_values(array_unique($keys)));
         foreach ($keys as $key) {
-            $this->assertMatchesRegularExpression('/^custom:[a-z0-9]+(-[a-z0-9]+)*(--[0-9a-f]{10})?$/', $key);
+            $this->assertMatchesRegularExpression('/^custom:[a-z0-9]+(-[a-z0-9]+)*(--([0-9a-f]{2})+)?$/', $key);
         }
     }
 

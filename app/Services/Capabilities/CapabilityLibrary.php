@@ -465,11 +465,14 @@ final class CapabilityLibrary
      * differ only in case or whitespace share a key; any other difference
      * gives a different key.
      *
-     * A plain name (lower-case letters and digits separated by single spaces)
-     * keeps its readable slug: "Docker" is "docker". Any other name gets a
-     * readable part plus "--" and a hash of the normalized name: "C++" is
-     * "c-plus-plus--<hash>", so "C" and "C--" stay distinct. A plain slug never
-     * contains "--", so the two forms cannot collide.
+     * The normalized name is the name lowercased and trimmed, with whitespace
+     * runs collapsed to one space. A plain normalized name (lower-case letters
+     * and digits separated by single spaces) keeps its readable slug: "Docker"
+     * is "docker". Any other name gets a readable part, then "--", then the
+     * hex encoding of the normalized name: "C--" is "c--632d2d". The hex part
+     * decodes back to the normalized name, so distinct names never share a
+     * key. A plain slug never contains "--", and hex never contains "-", so
+     * the two forms cannot collide either.
      */
     private function slug(string $name): string
     {
@@ -480,6 +483,6 @@ final class CapabilityLibrary
 
         $readable = Str::slug(strtr($normalized, ['+' => ' plus ', '#' => ' sharp ']));
 
-        return ($readable !== '' ? $readable : 'name').'--'.substr(sha1($normalized), 0, 10);
+        return ($readable !== '' ? $readable : 'name').'--'.bin2hex($normalized);
     }
 }
