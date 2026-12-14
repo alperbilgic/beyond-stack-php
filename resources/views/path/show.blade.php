@@ -22,6 +22,17 @@
         gap: 0.5rem 1rem;
     }
 
+    /* A private skill name can be 100 characters without a space. */
+    .step {
+        overflow-wrap: anywhere;
+    }
+
+    .step .badge {
+        max-width: 100%;
+        white-space: normal;
+        border-radius: var(--radius-md);
+    }
+
     summary {
         cursor: pointer;
         font-weight: 600;
@@ -199,14 +210,20 @@
                     @endif
                     <span><strong>Total estimated time:</strong> {{ $summary->totalMinutes }} minutes</span>
                     <span><strong>Time left:</strong> {{ $summary->remainingMinutes }} minutes</span>
+                    <span class="muted">
+                        {{ count($summary->completedStepIds) }} of {{ $steps->count() }} {{ Str::plural('step', $steps->count()) }} completed
+                    </span>
                 </div>
 
-                {{-- The percentage follows the required/optional rules, so a finished path reads 100%. --}}
+                {{-- The bar counts required steps, or all of them when every step is optional, as the dashboard does. --}}
+                @php
+                    $requiredSteps = $steps->reject(fn (\App\Models\LearningStep $step): bool => (bool) $step->is_optional);
+                    $countedSteps = $requiredSteps->isNotEmpty() ? $requiredSteps : $steps;
+                @endphp
                 <x-progress-bar
-                    :completed="$progressPercent"
-                    :total="100"
+                    :completed="$countedSteps->whereIn('id', $summary->completedStepIds)->count()"
+                    :total="$countedSteps->count()"
                     :remaining-minutes="$summary->remainingMinutes"
-                    :label="count($summary->completedStepIds).' of '.$steps->count().' '.Str::plural('step', $steps->count()).' completed'"
                 />
             </x-card>
 

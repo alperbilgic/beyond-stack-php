@@ -473,6 +473,10 @@ class PathPageTest extends TestCase
         $this->assertSame(3, $xpath->query($open.'//ol/li')->length);
         $this->assertSame(0, $xpath->query('//*[@id="next-exercise"]')->length);
 
+        // The bar is full because the required work is done, and says so in required steps.
+        $this->assertSame(['1', '1', '1 of 1 done'], $this->progressBar($xpath));
+        $this->assertStringContainsString('1 of 2 steps completed', (string) $xpath->evaluate('string(//*[contains(@class, "path-meta")])'));
+
         $this->withSession([CurrentLearner::SESSION_KEY => $learner->id])
             ->post(route('steps.complete', $optional))
             ->assertRedirect(route('path.show', $goal));
@@ -526,6 +530,49 @@ class PathPageTest extends TestCase
             'No step-by-step instructions.',
             (string) $xpath->evaluate('string(//*[@data-instructions-old])'),
         );
+    }
+
+    public function test_progress_bar_counts_required_steps_and_all_exercises_are_listed_apart(): void
+    {
+        [$learner, $goal, $path] = $this->pathWithStep([]);
+        LearningStep::factory()->for($path, 'path')->create([
+            'status' => StepStatus::Completed,
+            'completed_at' => now(),
+            'sort_order' => 2,
+            'is_optional' => true,
+        ]);
+
+        $xpath = $this->pathXPath($learner, $goal);
+
+        $this->assertSame(['0', '1', '0 of 1 done'], $this->progressBar($xpath));
+        $this->assertStringContainsString('1 of 2 steps completed', (string) $xpath->evaluate('string(//*[contains(@class, "path-meta")])'));
+    }
+
+    public function test_progress_bar_counts_every_step_when_all_are_optional(): void
+    {
+        [$learner, $goal, $path] = $this->pathWithStep(['is_optional' => true]);
+        LearningStep::factory()->for($path, 'path')->create([
+            'status' => StepStatus::Completed,
+            'completed_at' => now(),
+            'sort_order' => 2,
+            'is_optional' => true,
+        ]);
+
+        $this->assertSame(['1', '2', '1 of 2 done'], $this->progressBar($this->pathXPath($learner, $goal)));
+    }
+
+    /**
+     * @return array{string, string, string} value, maximum and visible label of the progress bar
+     */
+    private function progressBar(DOMXPath $xpath): array
+    {
+        $bar = '//*[@role="progressbar"][.//strong]';
+
+        return [
+            (string) $xpath->evaluate('string('.$bar.'/@aria-valuenow)'),
+            (string) $xpath->evaluate('string('.$bar.'/@aria-valuemax)'),
+            trim((string) $xpath->evaluate('string('.$bar.'//strong)')),
+        ];
     }
 
     /**
