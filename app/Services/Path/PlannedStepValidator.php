@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace App\Services\Path;
 
+use App\Data\GapItem;
 use App\Data\GapReport;
 use App\Data\PersonalizedPathResult;
 use App\Data\PlannedStep;
+use App\Enums\GapStatus;
 use App\Enums\LlmFailureReason;
 use App\Enums\PathGenerationMode;
 use App\Services\Llm\LlmUnavailableException;
@@ -22,6 +24,10 @@ final class PlannedStepValidator
     private const MAX_MINUTES = 240;
 
     /**
+     * The path must cover the actionable gap exactly: one step per
+     * NeedsPractice or Uncertain item, none for carried or excluded ones.
+     * Only a skipped clarification gives an optional step.
+     *
      * @throws LlmUnavailableException with the InvalidResponse reason
      */
     public function validate(PersonalizedPathResult $result, GapReport $gap): void
@@ -30,31 +36,33 @@ final class PlannedStepValidator
             $this->invalid('The result is not a personalized path.');
         }
 
-        if ($result->steps === [] && $gap->actionable() !== []) {
-            $this->invalid('The path has no steps while gap items still need practice.');
+        $actionable = [];
+        foreach ($gap->actionable() as $item) {
+            $actionable[$item->capabilityKey] = $item;
         }
 
-        $keys = $gap->keys();
         $seen = [];
         foreach ($result->steps as $step) {
-            $this->validateStep($step, $gap, $keys);
-
+            $item = $actionable[$step->outcomeKey] ?? null;
+            if ($item === null) {
+                $this->invalid("Outcome key [{$step->outcomeKey}] is not an actionable gap item.");
+            }
             if (isset($seen[$step->outcomeKey])) {
                 $this->invalid("Outcome key [{$step->outcomeKey}] appears twice.");
             }
             $seen[$step->outcomeKey] = true;
+
+            $this->validateStep($step, $item);
+        }
+
+        $missing = array_diff(array_keys($actionable), array_keys($seen));
+        if ($missing !== []) {
+            $this->invalid('The path leaves out ['.implode(', ', $missing).'].');
         }
     }
 
-    /**
-     * @param  list<string>  $keys
-     */
-    private function validateStep(PlannedStep $step, GapReport $gap, array $keys): void
+    private function validateStep(PlannedStep $step, GapItem $item): void
     {
-        if (! in_array($step->outcomeKey, $keys, true)) {
-            $this->invalid("Outcome key [{$step->outcomeKey}] is not in the gap.");
-        }
-
         if ($step->estimatedMinutes < self::MIN_MINUTES || $step->estimatedMinutes > self::MAX_MINUTES) {
             $this->invalid("Step [{$step->outcomeKey}] has {$step->estimatedMinutes} minutes.");
         }
@@ -65,8 +73,15 @@ final class PlannedStepValidator
             }
         }
 
-        if ($step->goalRequirementId !== $gap->byKey($step->outcomeKey)?->requirementId) {
+        if ($step->goalRequirementId !== $item->requirementId) {
             $this->invalid("Step [{$step->outcomeKey}] is linked to the wrong requirement.");
+        }
+
+        $skipped = $item->status === GapStatus::Uncertain && $item->clarificationAnswer === BasicPathGenerator::SKIPPED_ANSWER;
+        if ($step->isOptional !== $skipped) {
+            $this->invalid($skipped
+                ? "Step [{$step->outcomeKey}] must stay optional: the learner skipped its question."
+                : "Step [{$step->outcomeKey}] is required work but is marked optional.");
         }
     }
 

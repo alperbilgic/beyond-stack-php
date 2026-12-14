@@ -20,7 +20,9 @@ use App\Models\LearnerSkill;
 use App\Models\LearningPath;
 use App\Services\Llm\LlmClientInterface;
 use App\Services\Llm\LlmUnavailableException;
+use Illuminate\Contracts\Database\ConcurrencyErrorDetector;
 use Illuminate\Support\Facades\DB;
+use Throwable;
 
 /**
  * Turns a confirmed gap into a learning path: the LLM first, then strict
@@ -28,10 +30,17 @@ use Illuminate\Support\Facades\DB;
  */
 final class PathGenerationService
 {
+    /** Tries of the persisting transaction when another request holds the SQLite lock. */
+    private const PERSIST_ATTEMPTS = 5;
+
+    /** Back-off before the next try, multiplied by the try number. */
+    private const BACKOFF_MS = 50;
+
     public function __construct(
         private readonly LlmClientInterface $llm,
         private readonly BasicPathGenerator $basic,
         private readonly PlannedStepValidator $validator,
+        private readonly ConcurrencyErrorDetector $concurrency,
     ) {}
 
     /**
@@ -55,6 +64,13 @@ final class PathGenerationService
     /**
      * Persists the goal's path in one transaction. A goal has one active
      * path: when it exists, it is returned unchanged.
+     *
+     * Two overlapping requests can both read "no active path" in their
+     * deferred SQLite transactions; the one that writes second then fails on
+     * the lock. That whole transaction is retried after a short back-off, so
+     * its next read sees the path the other request committed and returns
+     * it. Inside an outer transaction a retry cannot see that commit, so the
+     * error is left to the caller.
      */
     public function generate(Goal $g, GapReport $gap): LearningPath
     {
@@ -65,43 +81,56 @@ final class PathGenerationService
 
         $candidate = $this->candidate($g, $gap);
 
-        return DB::transaction(function () use ($g, $candidate): LearningPath {
-            $existing = $g->activePath();
-            if ($existing !== null) {
-                return $existing;
-            }
+        /** @var LearningPath */
+        return retry(
+            self::PERSIST_ATTEMPTS,
+            fn (): LearningPath => DB::transaction(fn (): LearningPath => $this->persist($g, $candidate)),
+            fn (int $attempt): int => self::BACKOFF_MS * $attempt,
+            fn (Throwable $e): bool => DB::transactionLevel() === 0 && $this->concurrency->causedByConcurrencyError($e),
+        );
+    }
 
-            $total = 0;
-            foreach ($candidate->steps as $step) {
-                $total += $step->estimatedMinutes;
-            }
+    /**
+     * Runs inside the transaction: reads the active path again, else writes
+     * the candidate.
+     */
+    private function persist(Goal $g, PersonalizedPathResult $candidate): LearningPath
+    {
+        $existing = $g->activePath();
+        if ($existing !== null) {
+            return $existing;
+        }
 
-            $path = $g->paths()->create([
-                'generation_mode' => $candidate->mode,
-                'fallback_reason' => $candidate->fallbackReason?->value,
-                'total_estimated_minutes' => $total,
-                'status' => PathStatus::Active,
+        $total = 0;
+        foreach ($candidate->steps as $step) {
+            $total += $step->estimatedMinutes;
+        }
+
+        $path = $g->paths()->create([
+            'generation_mode' => $candidate->mode,
+            'fallback_reason' => $candidate->fallbackReason?->value,
+            'total_estimated_minutes' => $total,
+            'status' => PathStatus::Active,
+        ]);
+
+        foreach ($candidate->steps as $index => $step) {
+            $path->steps()->create([
+                'goal_requirement_id' => $step->goalRequirementId,
+                'outcome_key' => $step->outcomeKey,
+                'skill_label' => $step->skillLabel,
+                'title' => $step->title,
+                'exercise' => $step->exercise,
+                'rationale' => $step->rationale,
+                'estimated_minutes' => $step->estimatedMinutes,
+                'completion_criterion' => $step->completionCriterion,
+                'status' => StepStatus::Pending,
+                'sort_order' => $index + 1,
+                'completed_at' => null,
+                'is_optional' => $step->isOptional,
             ]);
+        }
 
-            foreach ($candidate->steps as $index => $step) {
-                $path->steps()->create([
-                    'goal_requirement_id' => $step->goalRequirementId,
-                    'outcome_key' => $step->outcomeKey,
-                    'skill_label' => $step->skillLabel,
-                    'title' => $step->title,
-                    'exercise' => $step->exercise,
-                    'rationale' => $step->rationale,
-                    'estimated_minutes' => $step->estimatedMinutes,
-                    'completion_criterion' => $step->completionCriterion,
-                    'status' => StepStatus::Pending,
-                    'sort_order' => $index + 1,
-                    'completed_at' => null,
-                    'is_optional' => $step->isOptional,
-                ]);
-            }
-
-            return $path;
-        });
+        return $path;
     }
 
     private function learnerContext(Goal $g): LearnerContext

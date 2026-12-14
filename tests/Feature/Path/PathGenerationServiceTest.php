@@ -19,8 +19,12 @@ use App\Models\Goal;
 use App\Models\GoalRequirement;
 use App\Models\LearningPath;
 use App\Models\LearningStep;
+use App\Services\Path\BasicPathGenerator;
 use App\Services\Path\PathGenerationService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Sleep;
+use PDO;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Support\FakeLlmClient;
 use Tests\TestCase;
@@ -133,12 +137,51 @@ class PathGenerationServiceTest extends TestCase
                 PathGenerationMode::Personalized,
                 null,
             )],
+            'only a carried step' => [fn (GapReport $gap): PersonalizedPathResult => new PersonalizedPathResult(
+                [self::step($gap, 'http:request-basics')],
+                PathGenerationMode::Personalized,
+                null,
+            )],
+            'actionable item left out' => [fn (GapReport $gap): PersonalizedPathResult => new PersonalizedPathResult(
+                [self::step($gap, 'laravel:list-endpoint')],
+                PathGenerationMode::Personalized,
+                null,
+            )],
+            'step for a carried item' => [fn (GapReport $gap): PersonalizedPathResult => new PersonalizedPathResult(
+                [self::step($gap, 'http:request-basics'), self::step($gap, 'laravel:list-endpoint'), self::step($gap, 'laravel:create-endpoint')],
+                PathGenerationMode::Personalized,
+                null,
+            )],
+            'required step marked optional' => [$with(['isOptional' => true])],
             'fallback mode from the LLM' => [fn (GapReport $gap): PersonalizedPathResult => new PersonalizedPathResult(
                 [self::step($gap, 'laravel:list-endpoint')],
                 PathGenerationMode::BasicFallback,
                 null,
             )],
         ];
+    }
+
+    public function test_candidate_keeps_a_skipped_clarification_optional(): void
+    {
+        [$goal, $gap] = $this->goalWithGap(GapStatus::Uncertain, BasicPathGenerator::SKIPPED_ANSWER);
+        $steps = fn (bool $introOptional): array => [
+            PlannedStep::fromArray(array_merge(self::step($gap, 'http:request-basics')->toArray(), ['isOptional' => $introOptional])),
+            self::step($gap, 'laravel:list-endpoint'),
+            self::step($gap, 'laravel:create-endpoint'),
+        ];
+
+        FakeLlmClient::bind()->willPersonalize(new PersonalizedPathResult($steps(false), PathGenerationMode::Personalized, null));
+        $required = $this->service()->candidate($goal, $gap);
+
+        $this->assertSame(PathGenerationMode::BasicFallback, $required->mode);
+        $this->assertSame(LlmFailureReason::InvalidResponse, $required->fallbackReason);
+        $this->assertTrue($required->steps[0]->isOptional);
+
+        FakeLlmClient::bind()->willPersonalize(new PersonalizedPathResult($steps(true), PathGenerationMode::Personalized, null));
+        $optional = $this->service()->candidate($goal, $gap);
+
+        $this->assertSame(PathGenerationMode::Personalized, $optional->mode);
+        $this->assertSame([true, false, false], array_map(fn (PlannedStep $s): bool => $s->isOptional, $optional->steps));
     }
 
     public function test_candidate_never_persists(): void
@@ -167,6 +210,61 @@ class PathGenerationServiceTest extends TestCase
         $this->assertSame(1, $fake->calls('personalizePath'));
     }
 
+    /**
+     * Two requests generate the same goal's path at once, each on its own
+     * SQLite connection to one database file. The other request has
+     * inserted the active path and holds the write lock; it commits while
+     * this one backs off. This request must return that path, not fail on
+     * the lock and not add a second active path.
+     */
+    public function test_overlapping_generate_returns_the_path_the_other_request_committed(): void
+    {
+        $file = (string) tempnam(sys_get_temp_dir(), 'path-overlap-');
+        $default = DB::getDefaultConnection();
+        config(['database.connections.path_overlap' => array_merge(
+            (array) config('database.connections.sqlite'),
+            ['database' => $file],
+        )]);
+        DB::setDefaultConnection('path_overlap');
+        $other = null;
+
+        try {
+            $this->artisan('migrate', ['--database' => 'path_overlap'])->assertSuccessful();
+            [$goal, $gap] = $this->goalWithGap();
+            FakeLlmClient::bind()->willPersonalize($this->personalized($gap));
+
+            $other = new PDO('sqlite:'.$file);
+            $other->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+            $other->exec('BEGIN DEFERRED TRANSACTION');
+            $other->exec(
+                'INSERT INTO learning_paths (goal_id, generation_mode, fallback_reason, total_estimated_minutes, status, created_at, updated_at) '
+                ."VALUES ({$goal->id}, 'personalized', NULL, 50, 'active', '2026-12-14 09:00:00', '2026-12-14 09:00:00')"
+            );
+            $winnerId = (int) $other->lastInsertId();
+
+            $committed = false;
+            Sleep::fake();
+            Sleep::whenFakingSleep(function () use ($other, &$committed): void {
+                if (! $committed) {
+                    $other->exec('COMMIT');
+                    $committed = true;
+                }
+            });
+
+            $path = $this->service()->generate($goal, $gap);
+
+            $this->assertTrue($committed, 'The request never backed off from the lock.');
+            $this->assertSame($winnerId, $path->id);
+            $this->assertSame(1, LearningPath::where('goal_id', $goal->id)->count());
+            $this->assertSame(0, LearningStep::count());
+        } finally {
+            $other = null;
+            DB::purge('path_overlap');
+            DB::setDefaultConnection($default);
+            @unlink($file);
+        }
+    }
+
     public function test_total_minutes_is_sum_of_steps(): void
     {
         [$goal, $gap] = $this->goalWithGap();
@@ -187,11 +285,12 @@ class PathGenerationServiceTest extends TestCase
 
     /**
      * A goal with persisted requirements and a hand-built gap: HTTP basics
-     * carry over, list and create need practice, storage is excluded.
+     * carry over (or take the given status and clarification answer), list
+     * and create need practice, storage is excluded.
      *
      * @return array{Goal, GapReport}
      */
-    private function goalWithGap(): array
+    private function goalWithGap(GapStatus $basics = GapStatus::CarriesOver, ?string $basicsAnswer = null): array
     {
         $outcome = 'Build a Laravel API that lists tasks and accepts a new task.';
         $goal = Goal::factory()->create([
@@ -201,7 +300,7 @@ class PathGenerationServiceTest extends TestCase
         ]);
 
         $rows = [
-            ['http:request-basics', 'REST API', GapStatus::CarriesOver, 'Built REST endpoints with Django REST framework'],
+            ['http:request-basics', 'REST API', $basics, 'Built REST endpoints with Django REST framework'],
             ['laravel:list-endpoint', 'Laravel', GapStatus::NeedsPractice, null],
             ['laravel:create-endpoint', 'Laravel', GapStatus::NeedsPractice, null],
             ['sql:task-storage', 'SQL', GapStatus::Excluded, null],
@@ -217,7 +316,7 @@ class PathGenerationServiceTest extends TestCase
             ]);
             $items[] = new GapItem(
                 $key, null, null, $label, SkillLevel::WorkIndependently, 'A reason grounded in the outcome.',
-                $status, $evidence, null, null, null, true, $requirement->id,
+                $status, $evidence, null, null, $key === 'http:request-basics' ? $basicsAnswer : null, true, $requirement->id,
             );
         }
 
