@@ -1,0 +1,336 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Feature\Profile;
+
+use App\Data\CvDraftSkill;
+use App\Data\CvExtractionResult;
+use App\Enums\SkillIntent;
+use App\Enums\SkillLevel;
+use App\Models\Learner;
+use App\Models\LearnerSkill;
+use App\Models\Skill;
+use App\Support\CurrentLearner;
+use Database\Seeders\SkillCatalogSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Testing\TestResponse;
+use Symfony\Component\HttpFoundation\Response;
+use Tests\Support\FakeLlmClient;
+use Tests\TestCase;
+
+class CvImportFlowTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const CV = 'Built REST APIs with Django and SQL for four years.';
+
+    private Learner $learner;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->seed(SkillCatalogSeeder::class);
+        $this->learner = Learner::factory()->create(['experience_summary' => null]);
+        $this->select($this->learner);
+    }
+
+    public function test_import_page_offers_upload_paste_and_sample(): void
+    {
+        $this->get(route('profile.import'))
+            ->assertOk()
+            ->assertSee('name="cv_file"', false)
+            ->assertSee('name="cv_text"', false)
+            ->assertSee('name="sample"', false)
+            ->assertDontSee("We couldn't read any skills", false);
+    }
+
+    public function test_paste_text_shows_editable_draft(): void
+    {
+        $this->post(route('profile.import.store'), ['cv_text' => self::CV])
+            ->assertRedirect(route('profile.draft'));
+
+        $response = $this->get(route('profile.draft'))->assertOk();
+
+        $response->assertSee('value="Django"', false)
+            ->assertSee('value="REST API"', false)
+            ->assertSee('value="SQL"', false)
+            ->assertSee('Skills were matched without the AI assistant.')
+            ->assertSee('Built REST APIs with Django and SQL for four years.')
+            ->assertSee('name="experience_summary"', false)
+            ->assertSee('Remove')
+            ->assertSee('Add a skill')
+            ->assertSee('Continue to goals')
+            ->assertSee('Save corrections')
+            ->assertDontSee('not in catalog');
+        $this->assertMatchesRegularExpression(
+            '/name="skills\[0\]\[level\]".*?value="work_independently"\s+selected/s',
+            (string) $response->getContent(),
+        );
+    }
+
+    public function test_pdf_upload_shows_draft(): void
+    {
+        $this->post(route('profile.import.store'), ['cv_file' => $this->fixture('cv-text.pdf')])
+            ->assertRedirect(route('profile.draft'));
+
+        $this->get(route('profile.draft'))->assertOk()->assertSee('value="Django"', false);
+    }
+
+    public function test_sample_cv_loads(): void
+    {
+        $this->post(route('profile.import.store'), ['sample' => 'django-api-builder'])
+            ->assertRedirect(route('profile.draft'));
+
+        $this->get(route('profile.draft'))
+            ->assertOk()
+            ->assertSee('value="Django"', false)
+            ->assertSee('value="Python"', false);
+    }
+
+    public function test_llm_draft_shows_no_fallback_notice_and_marks_unlisted_skills(): void
+    {
+        $django = $this->skill('Django');
+        FakeLlmClient::bind()->willExtract(new CvExtractionResult([
+            new CvDraftSkill($django->id, 'Django framework', SkillLevel::GuideOthers, null),
+            new CvDraftSkill(null, 'Underwater Basketry', SkillLevel::Unknown, null, SkillIntent::Target),
+        ], [], false, null));
+
+        $this->post(route('profile.import.store'), ['cv_text' => self::CV]);
+
+        $this->get(route('profile.draft'))
+            ->assertOk()
+            ->assertDontSee('Skills were matched without the AI assistant.')
+            // A catalog match is shown under its catalog name, which is what gets saved.
+            ->assertSee('value="Django"', false)
+            ->assertDontSee('value="Django framework"', false)
+            ->assertSee('value="Underwater Basketry"', false)
+            ->assertSee('not in catalog')
+            ->assertSee('I want to learn this');
+    }
+
+    public function test_correct_remove_add_then_continue(): void
+    {
+        $this->post(route('profile.import.store'), ['cv_text' => self::CV]);
+        $form = $this->draftForm();
+        $form['skills'] = $this->edit($form['skills'], 'Django', ['name' => 'flask']);
+        $form['skills'] = $this->edit($form['skills'], 'SQL', ['remove' => '1']);
+        $form['new_skill'] = ['name' => 'PHP', 'level' => 'unknown'];
+
+        $this->post(route('profile.draft.confirm'), $form)
+            ->assertRedirect(Route::has('goals.create') ? route('goals.create') : route('profile.show'));
+
+        $this->assertEqualsCanonicalizing(['Flask', 'REST API', 'PHP'], $this->savedLevels()->keys()->all());
+        $this->assertSame(SkillLevel::Unknown, $this->savedLevels()['PHP']);
+        $this->assertSame(self::CV, $this->learner->refresh()->experience_summary);
+        $this->assertNull(session('cv_draft'));
+        $this->get(route('profile.draft'))->assertRedirect(route('profile.import'));
+    }
+
+    public function test_continue_redirects_to_goals_when_that_route_exists(): void
+    {
+        if (! Route::has('goals.create')) {
+            Route::get('/goals/new', static fn (): string => '')->name('goals.create');
+            Route::getRoutes()->refreshNameLookups();
+        }
+        $this->post(route('profile.import.store'), ['cv_text' => self::CV]);
+
+        $this->post(route('profile.draft.confirm'), $this->draftForm())
+            ->assertRedirect(route('goals.create'));
+    }
+
+    public function test_save_corrections_keeps_the_edits_in_the_draft_only(): void
+    {
+        $this->post(route('profile.import.store'), ['cv_text' => self::CV]);
+        $form = $this->draftForm();
+        $form['skills'] = $this->edit($form['skills'], 'SQL', ['remove' => '1']);
+        $form['new_skill'] = ['name' => 'React', 'level' => 'follow_example'];
+        $form['experience_summary'] = '';
+
+        $this->put(route('profile.draft.update'), $form)->assertRedirect(route('profile.draft'));
+
+        $saved = $this->draftForm();
+        $this->assertEqualsCanonicalizing(['Django', 'REST API', 'React.js'], array_column($saved['skills'], 'name'));
+        $this->assertSame('', $saved['experience_summary']);
+        $this->assertSame(0, LearnerSkill::query()->count());
+    }
+
+    public function test_continue_without_rating_keeps_unknown(): void
+    {
+        $this->post(route('profile.import.store'), ['cv_text' => 'Mentioned Docker and SQL once.']);
+
+        $this->post(route('profile.draft.confirm'), $this->draftForm())->assertRedirect();
+
+        $this->assertSame(
+            ['Docker' => SkillLevel::Unknown, 'SQL' => SkillLevel::Unknown],
+            $this->savedLevels()->sortKeys()->all(),
+        );
+    }
+
+    public function test_levels_that_were_not_submitted_are_saved_as_unknown(): void
+    {
+        $this->learner->update(['experience_summary' => 'Earlier summary.']);
+        $this->post(route('profile.import.store'), ['cv_text' => 'Used Docker once.']);
+
+        $this->post(route('profile.draft.confirm'), ['draft_token' => $this->draftForm()['draft_token']])
+            ->assertRedirect();
+
+        $this->assertSame(['Docker' => SkillLevel::Unknown], $this->savedLevels()->all());
+        // No build sentence, so the learner's own summary is kept.
+        $this->assertSame('Earlier summary.', $this->learner->refresh()->experience_summary);
+    }
+
+    public function test_draft_is_invisible_to_another_learner(): void
+    {
+        $this->post(route('profile.import.store'), ['cv_text' => self::CV]);
+        $form = $this->draftForm();
+        $other = Learner::factory()->create();
+        $this->select($other);
+
+        $this->get(route('profile.draft'))->assertRedirect(route('profile.import'));
+        $this->put(route('profile.draft.update'), $form)->assertRedirect(route('profile.import'));
+        $this->post(route('profile.draft.confirm'), $form)->assertRedirect(route('profile.import'));
+        $this->assertSame(0, LearnerSkill::query()->count());
+
+        $this->select($this->learner);
+        $this->get(route('profile.draft'))->assertOk()->assertSee('value="Django"', false);
+    }
+
+    public function test_a_stale_form_does_not_change_a_newer_draft(): void
+    {
+        $this->post(route('profile.import.store'), ['cv_text' => self::CV]);
+        $stale = $this->draftForm();
+        $this->post(route('profile.import.store'), ['cv_text' => 'Built Docker images.']);
+
+        $this->post(route('profile.draft.confirm'), $stale)->assertRedirect(route('profile.draft'));
+
+        $this->assertSame(0, LearnerSkill::query()->count());
+        $this->assertSame(['Docker'], array_column($this->draftForm()['skills'], 'name'));
+    }
+
+    public function test_bad_inputs_show_recovery(): void
+    {
+        Storage::fake('local');
+        $inputs = [
+            'non-PDF upload' => ['cv_file' => UploadedFile::fake()->create('cv.txt', 4, 'text/plain')],
+            'text renamed to pdf' => ['cv_file' => UploadedFile::fake()->createWithContent('cv.pdf', self::CV)],
+            'empty paste' => ['cv_text' => '   '],
+            '6 MB PDF' => ['cv_file' => UploadedFile::fake()->create('cv.pdf', 6144, 'application/pdf')],
+            'image-only PDF' => ['cv_file' => $this->fixture('cv-image-only.pdf')],
+            'no catalog match' => ['cv_text' => 'Gardening and poetry.'],
+            'unknown sample' => ['sample' => '../../.env'],
+        ];
+
+        foreach ($inputs as $case => $input) {
+            $response = $this->followingRedirects()->post(route('profile.import.store'), $input);
+
+            $response->assertOk();
+            foreach (["We couldn't read any skills", 'Try again', 'Enter skills manually'] as $text) {
+                $this->assertStringContainsString($text, html_entity_decode((string) $response->getContent(), ENT_QUOTES), $case);
+            }
+            $this->assertNull(session('cv_draft'), $case);
+            // The pasted CV must not survive in the session as old input.
+            $this->assertNull(session('_old_input'), $case);
+        }
+
+        $this->assertSame([], Storage::disk('local')->allFiles());
+        $this->assertSame(0, LearnerSkill::query()->count());
+    }
+
+    public function test_rejected_paste_is_not_flashed_to_the_session(): void
+    {
+        $this->post(route('profile.import.store'), ['cv_text' => str_repeat('SENTINEL-RAW-CV ', 5000)])
+            ->assertRedirect(route('profile.import'));
+
+        $this->assertNull(session('_old_input'));
+        $this->assertStringNotContainsString('SENTINEL-RAW-CV', serialize(session()->all()));
+    }
+
+    public function test_profile_routes_need_a_selected_learner(): void
+    {
+        $this->flushSession();
+
+        $this->get(route('profile.import'))->assertRedirect(route('learners.index'));
+        $this->get(route('profile.draft'))->assertRedirect(route('learners.index'));
+        $this->get(route('profile.show'))->assertRedirect(route('learners.index'));
+    }
+
+    private function select(Learner $learner): void
+    {
+        $this->withSession([CurrentLearner::SESSION_KEY => $learner->id]);
+    }
+
+    private function skill(string $name): Skill
+    {
+        return Skill::query()->where('name', $name)->firstOrFail();
+    }
+
+    private function fixture(string $name): UploadedFile
+    {
+        return new UploadedFile(base_path('tests/Fixtures/'.$name), $name, 'application/pdf', null, true);
+    }
+
+    /**
+     * The fields a browser would submit from the rendered draft page.
+     *
+     * @return array{draft_token: string, skills: list<array<string, string>>, experience_summary: string}
+     */
+    private function draftForm(): array
+    {
+        $response = $this->get(route('profile.draft'));
+        $response->assertOk();
+
+        return $this->readForm($response);
+    }
+
+    /**
+     * @param  TestResponse<Response>  $response
+     * @return array{draft_token: string, skills: list<array<string, string>>, experience_summary: string}
+     */
+    private function readForm(TestResponse $response): array
+    {
+        $document = new \DOMDocument;
+        @$document->loadHTML('<?xml encoding="utf-8">'.$response->getContent());
+        $xpath = new \DOMXPath($document);
+        $value = static fn (string $query): string => (string) $xpath->evaluate("string({$query})");
+
+        $skills = [];
+        for ($i = 0; $xpath->query("//input[@name='skills[{$i}][name]']")->length > 0; $i++) {
+            $skills[] = [
+                'name' => $value("//input[@name='skills[{$i}][name]']/@value"),
+                'level' => $value("//select[@name='skills[{$i}][level]']/option[@selected]/@value"),
+            ];
+        }
+
+        return [
+            'draft_token' => $value("//input[@name='draft_token']/@value"),
+            'skills' => $skills,
+            'experience_summary' => trim($value("//textarea[@name='experience_summary']")),
+        ];
+    }
+
+    /**
+     * @param  list<array<string, string>>  $rows
+     * @param  array<string, string>  $changes
+     * @return list<array<string, string>>
+     */
+    private function edit(array $rows, string $name, array $changes): array
+    {
+        $index = array_search($name, array_column($rows, 'name'), true);
+        $this->assertIsInt($index);
+        $rows[$index] = $changes + $rows[$index];
+
+        return $rows;
+    }
+
+    /** @return Collection<string, SkillLevel> */
+    private function savedLevels(): Collection
+    {
+        return $this->learner->skills()->with('skill')->get()
+            ->mapWithKeys(static fn (LearnerSkill $skill): array => [$skill->label() => $skill->level]);
+    }
+}
