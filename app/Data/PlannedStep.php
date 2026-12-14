@@ -16,10 +16,12 @@ final readonly class PlannedStep
         public string $completionCriterion,
         public ?int $goalRequirementId,
         public bool $isOptional = false,
+        /** @var list<string> ordered micro-steps; [] for a legacy step */
+        public array $instructions = [],
     ) {}
 
     /**
-     * @return array{outcomeKey: string, skillLabel: string, title: string, exercise: string, rationale: string, estimatedMinutes: int, completionCriterion: string, goalRequirementId: ?int, isOptional: bool}
+     * @return array{outcomeKey: string, skillLabel: string, title: string, exercise: string, rationale: string, estimatedMinutes: int, completionCriterion: string, goalRequirementId: ?int, isOptional: bool, instructions: list<string>}
      */
     public function toArray(): array
     {
@@ -33,6 +35,7 @@ final readonly class PlannedStep
             'completionCriterion' => $this->completionCriterion,
             'goalRequirementId' => $this->goalRequirementId,
             'isOptional' => $this->isOptional,
+            'instructions' => $this->instructions,
         ];
     }
 
@@ -51,6 +54,22 @@ final readonly class PlannedStep
             (string) $data['completionCriterion'],
             isset($data['goalRequirementId']) ? (int) $data['goalRequirementId'] : null,
             (bool) ($data['isOptional'] ?? false),
+            self::instructionsFrom($data['instructions'] ?? []),
         );
+    }
+
+    /**
+     * The string entries of a serialized list, in order; anything else is
+     * dropped. Arrays without the key (stored before V2) give [].
+     *
+     * @return list<string>
+     */
+    private static function instructionsFrom(mixed $value): array
+    {
+        if (! is_array($value)) {
+            return [];
+        }
+
+        return array_values(array_filter($value, is_string(...)));
     }
 }

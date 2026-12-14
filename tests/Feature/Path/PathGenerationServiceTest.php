@@ -32,7 +32,9 @@ use Database\Seeders\SkillCatalogSeeder;
 use Illuminate\Database\DeadlockException;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Sleep;
 use PDO;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -48,6 +50,8 @@ class PathGenerationServiceTest extends TestCase
     use RefreshDatabase;
 
     private const LLM_TITLE = 'LLM: build the list endpoint your way';
+
+    private const LLM_RATIONALE = 'This step unlocks Laravel endpoints; your Django endpoints carry over.';
 
     public function test_service_uses_llm_when_valid(): void
     {
@@ -163,12 +167,101 @@ class PathGenerationServiceTest extends TestCase
                 null,
             )],
             'required step marked optional' => [$with(['isOptional' => true])],
+            'no instructions' => [$with(['instructions' => []])],
+            'two instructions' => [$with(['instructions' => ['Do x.', 'Do y.']])],
+            'six instructions' => [$with(['instructions' => ['Do a.', 'Do b.', 'Do c.', 'Do d.', 'Do e.', 'Do f.']])],
+            'a blank instruction' => [$with(['instructions' => ['Do x.', '  ', 'Do z.']])],
+            'numbered instructions' => [$with(['instructions' => ['1. Do x.', '2. Do y.', '3. Do z.']])],
             'fallback mode from the LLM' => [fn (GapReport $gap): PersonalizedPathResult => new PersonalizedPathResult(
                 [self::step($gap, 'laravel:list-endpoint')],
                 PathGenerationMode::BasicFallback,
                 null,
             )],
         ];
+    }
+
+    public function test_typed_result_without_instructions_falls_back(): void
+    {
+        [$goal, $gap] = $this->goalWithGap();
+        $bare = fn (string $key): PlannedStep => PlannedStep::fromArray(array_diff_key(self::step($gap, $key)->toArray(), ['instructions' => true]));
+        FakeLlmClient::bind()->willPersonalize(FakeLlmClient::steps($bare('laravel:list-endpoint'), $bare('laravel:create-endpoint')));
+
+        $candidate = $this->service()->candidate($goal, $gap);
+
+        $this->assertSame(PathGenerationMode::BasicFallback, $candidate->mode);
+        $this->assertSame(LlmFailureReason::InvalidResponse, $candidate->fallbackReason);
+        foreach ($candidate->steps as $step) {
+            $this->assertNotSame([], $step->instructions, $step->outcomeKey);
+        }
+    }
+
+    public function test_http_response_with_two_instructions_falls_back_and_persists_no_llm_text(): void
+    {
+        [$goal, $gap] = $this->goalWithGap();
+        config([
+            'llm.enabled' => true,
+            'llm.api_key' => 'test-key',
+            'llm.base_url' => 'https://llm.test/v1',
+            'llm.model' => 'test-model',
+            'llm.max_retries' => 0,
+        ]);
+        $steps = array_map(fn (PlannedStep $s): array => $s->toArray(), self::personalized($gap)->steps);
+        $steps[0]['instructions'] = ['Define the route.', 'Return the tasks.'];
+        $content = json_encode(['steps' => $steps, 'mode' => 'personalized', 'fallbackReason' => null], JSON_THROW_ON_ERROR);
+        Http::preventStrayRequests();
+        Http::fake(['*' => Http::response(['choices' => [['message' => ['content' => $content]]]])]);
+
+        $path = $this->service()->generate($goal, $gap);
+
+        Http::assertSentCount(1);
+        Http::assertSent(function (Request $request): bool {
+            $system = $request->data()['messages'][0]['content'];
+
+            return str_contains($system, '"instructions":[')
+                && str_contains($system, '3 to 5')
+                && str_contains($system, 'untrusted')
+                && str_contains($system, 'never quote CV text');
+        });
+        $this->assertSame(PathGenerationMode::BasicFallback, $path->generation_mode);
+        $this->assertSame('invalid_response', $path->fallback_reason);
+        $this->assertDatabaseMissing('learning_steps', ['title' => self::LLM_TITLE]);
+        $this->assertDatabaseMissing('learning_steps', ['rationale' => self::LLM_RATIONALE]);
+        $stored = $path->steps()->get();
+        $this->assertSame(['laravel:list-endpoint', 'laravel:create-endpoint'], $stored->pluck('outcome_key')->all());
+        foreach ($stored as $step) {
+            $this->assertNotContains('Define the route.', $step->instructionList());
+            $this->assertGreaterThanOrEqual(3, count($step->instructionList()));
+        }
+    }
+
+    public function test_valid_result_persists_instructions_on_every_step(): void
+    {
+        [$goal, $gap] = $this->goalWithGap();
+        $result = $this->personalized($gap);
+        FakeLlmClient::bind()->willPersonalize($result);
+
+        $path = $this->service()->generate($goal, $gap);
+
+        $steps = $path->steps()->get();
+        $this->assertCount(2, $steps);
+        foreach ($steps as $index => $step) {
+            $this->assertSame($result->steps[$index]->instructions, $step->instructions);
+            $this->assertSame($result->steps[$index]->instructions, $step->instructionList());
+        }
+    }
+
+    public function test_basic_path_persists_instructions_on_every_step(): void
+    {
+        [$goal, $gap] = $this->goalWithGap();
+        FakeLlmClient::bind()->failWith(LlmFailureReason::Disabled);
+
+        $path = $this->service()->generate($goal, $gap);
+
+        $this->assertSame(PathGenerationMode::BasicFallback, $path->generation_mode);
+        foreach ($path->steps()->get() as $step) {
+            $this->assertGreaterThanOrEqual(3, count($step->instructionList()), $step->outcome_key);
+            $this->assertLessThanOrEqual(5, count($step->instructionList()), $step->outcome_key);
+        }
     }
 
     public function test_candidate_keeps_a_skipped_clarification_optional(): void
@@ -644,11 +737,7 @@ class PathGenerationServiceTest extends TestCase
     {
         $first = PlannedStep::fromArray(array_merge(self::step($gap, 'laravel:list-endpoint')->toArray(), $override));
 
-        return new PersonalizedPathResult(
-            [$first, self::step($gap, 'laravel:create-endpoint')],
-            PathGenerationMode::Personalized,
-            null,
-        );
+        return FakeLlmClient::steps($first, self::step($gap, 'laravel:create-endpoint'));
     }
 
     private static function step(GapReport $gap, string $key): PlannedStep
@@ -658,10 +747,12 @@ class PathGenerationServiceTest extends TestCase
             'Laravel',
             $key === 'laravel:list-endpoint' ? self::LLM_TITLE : 'LLM: accept a new task',
             'Create the endpoint in Laravel, reusing what you built with Django.',
-            'Your Django endpoints carry over, so this ports them to Laravel.',
+            self::LLM_RATIONALE,
             25,
             'A request returns the expected JSON.',
             $gap->byKey($key)?->requirementId,
+            false,
+            ['Define the route in Laravel.', 'Return the tasks as JSON.', 'Request the route and check the JSON body.'],
         );
     }
 }

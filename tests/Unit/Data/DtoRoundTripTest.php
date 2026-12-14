@@ -137,6 +137,28 @@ class DtoRoundTripTest extends TestCase
         $this->assertEquals($optional, PlannedStep::fromArray($optional->toArray()));
     }
 
+    public function test_planned_step_round_trips_with_instructions(): void
+    {
+        $step = new PlannedStep(
+            'laravel:list-endpoint', 'Laravel', 'Build a list endpoint', 'Create GET /tasks in Laravel.', 'Why', 20,
+            'A request returns two example tasks as JSON.', 31, false,
+            ['Define a GET /tasks route.', 'Return two example tasks as JSON.', 'Request GET /tasks and check the JSON body.'],
+        );
+
+        $array = $step->toArray();
+
+        $this->assertSame($step->instructions, $array['instructions']);
+        $this->assertEquals($step, PlannedStep::fromArray($array));
+    }
+
+    public function test_planned_step_from_array_without_instructions_gives_an_empty_list(): void
+    {
+        $array = $this->plannedStep('laravel:list-endpoint')->toArray();
+        unset($array['instructions']);
+
+        $this->assertSame([], PlannedStep::fromArray($array)->instructions);
+    }
+
     public function test_personalized_path_result_round_trips(): void
     {
         $result = $this->pathResult();

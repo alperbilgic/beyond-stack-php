@@ -255,6 +255,7 @@ final class PathRevisionService
             $step->completion_criterion,
             $step->goal_requirement_id,
             (bool) $step->is_optional,
+            $step->instructionList(),
         );
     }
 
@@ -315,7 +316,16 @@ final class PathRevisionService
             || $step->rationale !== $planned->rationale
             || $step->estimated_minutes !== $planned->estimatedMinutes
             || $step->completion_criterion !== $planned->completionCriterion
-            || (bool) $step->is_optional !== $planned->isOptional;
+            || (bool) $step->is_optional !== $planned->isOptional
+            || self::instructionsDiffer($step, $planned);
+    }
+
+    /**
+     * Compares normalized lists, so a legacy null and [] are equal.
+     */
+    public static function instructionsDiffer(LearningStep $step, PlannedStep $planned): bool
+    {
+        return $step->instructionList() !== LearningStep::normalizeInstructions($planned->instructions);
     }
 
     private function fill(LearningStep $step, PlannedStep $planned): void
@@ -329,6 +339,7 @@ final class PathRevisionService
             'rationale' => $planned->rationale,
             'estimated_minutes' => $planned->estimatedMinutes,
             'completion_criterion' => $planned->completionCriterion,
+            'instructions' => LearningStep::normalizeInstructions($planned->instructions),
             'is_optional' => $planned->isOptional,
         ]);
     }

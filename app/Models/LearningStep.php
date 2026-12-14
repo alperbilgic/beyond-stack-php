@@ -28,6 +28,7 @@ class LearningStep extends Model
         'rationale',
         'estimated_minutes',
         'completion_criterion',
+        'instructions',
         'status',
         'sort_order',
         'completed_at',
@@ -45,7 +46,51 @@ class LearningStep extends Model
             'sort_order' => 'integer',
             'completed_at' => 'datetime',
             'is_optional' => 'boolean',
+            'instructions' => 'array',
         ];
+    }
+
+    /**
+     * The stored instructions as trimmed, nonblank strings in their order.
+     * A legacy row (null) or an empty list gives [].
+     *
+     * @return list<string>
+     */
+    public function instructionList(): array
+    {
+        return self::normalizeInstructions($this->instructions);
+    }
+
+    /**
+     * The string entries of a list, trimmed, without blanks, in order.
+     * Anything that is not an array gives [].
+     *
+     * @return list<string>
+     */
+    public static function normalizeInstructions(mixed $instructions): array
+    {
+        if (! is_array($instructions)) {
+            return [];
+        }
+
+        $list = [];
+        foreach ($instructions as $instruction) {
+            if (is_string($instruction) && trim($instruction) !== '') {
+                $list[] = trim($instruction);
+            }
+        }
+
+        return $list;
+    }
+
+    /**
+     * A short fingerprint of the ordered instructions: the first 12 hex
+     * characters of the SHA-256 of their JSON list. A checklist keyed by it
+     * starts fresh when a revision rewrites or reorders the instructions.
+     */
+    public function instructionsDigest(): string
+    {
+        return substr(hash('sha256', json_encode($this->instructionList(), JSON_THROW_ON_ERROR)), 0, 12);
     }
 
     /**

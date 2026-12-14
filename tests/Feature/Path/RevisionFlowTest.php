@@ -243,10 +243,10 @@ class RevisionFlowTest extends TestCase
     {
         [$goal, $path] = $this->builtPathWithListCompleted();
         $same = array_map(
-            fn (LearningStep $s): PlannedStep => new PlannedStep($s->outcome_key, $s->skill_label, $s->title, $s->exercise, $s->rationale, $s->estimated_minutes, $s->completion_criterion, $s->goal_requirement_id, (bool) $s->is_optional),
+            fn (LearningStep $s): PlannedStep => $this->plannedFrom($s),
             $path->steps()->get()->all(),
         );
-        FakeLlmClient::bind()->willPersonalize(new PersonalizedPathResult(array_values($same), PathGenerationMode::Personalized, null));
+        FakeLlmClient::bind()->willPersonalize(FakeLlmClient::steps(...array_values($same)));
 
         $this->post(route('path.retry', $goal));
         $html = (string) $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'retry']))
@@ -259,6 +259,66 @@ class RevisionFlowTest extends TestCase
 
         $this->applyShown($goal, $html)->assertRedirect(route('path.show', $goal));
         $this->assertSame(PathGenerationMode::Personalized, $path->refresh()->generation_mode);
+    }
+
+    public function test_instructions_only_revision_previews_and_applies(): void
+    {
+        [$goal, $path] = $this->builtPathWithListCompleted();
+        $list = $this->stepFor($path, self::LIST);
+        $create = $this->stepFor($path, self::CREATE);
+        $completedAt = $list->completed_at?->toDateTimeString();
+        $fake = FakeLlmClient::bind()->willPersonalize(FakeLlmClient::steps(...array_map(
+            fn (LearningStep $s): PlannedStep => $this->plannedFrom($s),
+            $path->steps()->orderBy('sort_order')->get()->all(),
+        )));
+        $this->applyShown($goal, (string) $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'retry']))->getContent())
+            ->assertRedirect(route('path.show', $goal));
+        $this->assertSame(PathGenerationMode::Personalized, $path->refresh()->generation_mode);
+
+        // The LLM now words only the pending step's instructions differently.
+        $instructions = ['Add a store action to your task controller.', 'Validate that the request has a title.', 'Return the new task as JSON with status 201.'];
+        $this->assertNotSame($instructions, $create->instructionList());
+        $fake->willPersonalize(FakeLlmClient::steps(...array_map(
+            fn (LearningStep $s): PlannedStep => $s->id === $create->id
+                ? PlannedStep::fromArray(['instructions' => $instructions] + $this->plannedFrom($s)->toArray())
+                : $this->plannedFrom($s),
+            $path->steps()->orderBy('sort_order')->get()->all(),
+        )));
+
+        $response = $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'retry']))->assertOk()->assertDontSee('No changes');
+        $html = (string) $response->getContent();
+        $this->assertStringContainsString(e($create->title), $this->section($html, 'diff-revised'));
+        /** @var list<array<string, mixed>> $revisedItems */
+        $revisedItems = $response->viewData('revisedItems');
+        $this->assertCount(1, $revisedItems);
+        $this->assertSame($create->id, $revisedItems[0]['step']->id);
+        $this->assertTrue($revisedItems[0]['instructionsChanged']);
+        $this->assertTrue($revisedItems[0]['textChanged']);
+        $this->assertFalse($revisedItems[0]['criterionChanged']);
+
+        $this->applyShown($goal, $html)->assertRedirect(route('path.show', $goal));
+
+        $this->assertSame($instructions, $create->refresh()->instructionList());
+        $this->assertSame(StepStatus::Pending, $create->status);
+        $list->refresh();
+        $this->assertSame(StepStatus::Completed, $list->status);
+        $this->assertSame($completedAt, $list->completed_at?->toDateTimeString());
+    }
+
+    public function test_unchanged_instructions_are_not_marked_changed(): void
+    {
+        [$goal, $path] = $this->builtPathWithListCompleted();
+        $create = $this->stepFor($path, self::CREATE);
+        FakeLlmClient::bind()->willPersonalize($this->personalized($path));
+
+        $response = $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'retry']))->assertOk();
+
+        /** @var list<array<string, mixed>> $revisedItems */
+        $revisedItems = $response->viewData('revisedItems');
+        $item = collect($revisedItems)->firstWhere(fn (array $i): bool => $i['step']->id === $create->id);
+        $this->assertNotNull($item);
+        $this->assertFalse($item['instructionsChanged']);
+        $this->assertTrue($item['textChanged']);
     }
 
     public function test_retry_while_the_llm_is_still_unavailable_keeps_the_basic_path(): void
@@ -410,9 +470,10 @@ class RevisionFlowTest extends TestCase
                 $step->completion_criterion,
                 $step->goal_requirement_id,
                 false,
+                $step->instructionList(),
             );
         }
-        FakeLlmClient::bind()->willPersonalize(new PersonalizedPathResult($steps, PathGenerationMode::Personalized, null));
+        FakeLlmClient::bind()->willPersonalize(FakeLlmClient::steps(...$steps));
 
         $html = (string) $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'retry']))->assertOk()->getContent();
         $after = $this->section($html, 'revision-after');
@@ -467,10 +528,10 @@ class RevisionFlowTest extends TestCase
         [$goal, $path] = $this->builtPathWithListCompleted();
         $create = $this->stepFor($path, self::CREATE);
         $steps = array_map(
-            fn (LearningStep $s): PlannedStep => new PlannedStep($s->outcome_key, $s->skill_label, $s->title, $s->exercise, $s->rationale, $s->estimated_minutes, $s->id === $create->id ? 'A test posts a task and gets 201.' : $s->completion_criterion, $s->goal_requirement_id, (bool) $s->is_optional),
+            fn (LearningStep $s): PlannedStep => new PlannedStep($s->outcome_key, $s->skill_label, $s->title, $s->exercise, $s->rationale, $s->estimated_minutes, $s->id === $create->id ? 'A test posts a task and gets 201.' : $s->completion_criterion, $s->goal_requirement_id, (bool) $s->is_optional, $s->instructionList()),
             $path->steps()->orderBy('sort_order')->get()->all(),
         );
-        FakeLlmClient::bind()->willPersonalize(new PersonalizedPathResult(array_values($steps), PathGenerationMode::Personalized, null));
+        FakeLlmClient::bind()->willPersonalize(FakeLlmClient::steps(...array_values($steps)));
 
         $html = (string) $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'retry']))->assertOk()->getContent();
         $revised = $this->section($html, 'diff-revised');
@@ -704,10 +765,11 @@ class RevisionFlowTest extends TestCase
                 $step->completion_criterion,
                 $step->goal_requirement_id,
                 (bool) $step->is_optional,
+                $step->instructionList(),
             );
         }
 
-        return new PersonalizedPathResult($steps, PathGenerationMode::Personalized, null);
+        return FakeLlmClient::steps(...$steps);
     }
 
     private function llmThatChangesTheGoal(Goal $goal, string $outcome): LlmClientInterface
@@ -782,7 +844,7 @@ class RevisionFlowTest extends TestCase
 
     private function plannedFrom(LearningStep $s): PlannedStep
     {
-        return new PlannedStep($s->outcome_key, $s->skill_label, $s->title, $s->exercise, $s->rationale, $s->estimated_minutes, $s->completion_criterion, $s->goal_requirement_id, (bool) $s->is_optional);
+        return new PlannedStep($s->outcome_key, $s->skill_label, $s->title, $s->exercise, $s->rationale, $s->estimated_minutes, $s->completion_criterion, $s->goal_requirement_id, (bool) $s->is_optional, $s->instructionList());
     }
 
     /**

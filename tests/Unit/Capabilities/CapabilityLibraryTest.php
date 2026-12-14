@@ -333,4 +333,52 @@ class CapabilityLibraryTest extends TestCase
             }
         }
     }
+
+    public function test_every_variant_has_three_to_five_unnumbered_instructions(): void
+    {
+        foreach ($this->everyCapability() as $capability) {
+            foreach ($capability->exercises as $variant => $template) {
+                $where = "{$capability->key} {$variant}";
+                $this->assertTrue(array_is_list($template->instructions), $where);
+                $this->assertGreaterThanOrEqual(3, count($template->instructions), $where);
+                $this->assertLessThanOrEqual(5, count($template->instructions), $where);
+                foreach ($template->instructions as $instruction) {
+                    $this->assertIsString($instruction, $where);
+                    $this->assertSame(trim($instruction), $instruction, $where);
+                    $this->assertNotSame('', $instruction, $where);
+                    $this->assertDoesNotMatchRegularExpression('/^\s*(\d+[.)]|[-*])\s/', $instruction, $where);
+                }
+            }
+        }
+    }
+
+    public function test_rationales_lead_with_the_target(): void
+    {
+        foreach ($this->everyCapability() as $capability) {
+            foreach ($capability->exercises as $variant => $template) {
+                $this->assertStringStartsNotWith('{evidence}', $template->rationale, "{$capability->key} {$variant}");
+            }
+        }
+    }
+
+    public function test_port_rationale_names_the_target_before_the_evidence(): void
+    {
+        $port = $this->lib->get('laravel:list-endpoint')->exercise(ExerciseVariant::Port);
+
+        $this->assertNotNull($port);
+        $this->assertNotFalse(strpos($port->rationale, '{skill}'));
+        $this->assertGreaterThan(strpos($port->rationale, '{skill}'), strpos($port->rationale, '{evidence}'));
+    }
+
+    /**
+     * @return list<Capability>
+     */
+    private function everyCapability(): array
+    {
+        return [
+            ...$this->lib->all(),
+            $this->lib->genericFor('Go'),
+            $this->lib->customFor('Kafka', 'Build a queue'),
+        ];
+    }
 }

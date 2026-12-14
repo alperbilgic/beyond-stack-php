@@ -292,6 +292,7 @@ final class PathGenerationService
                 'rationale' => $step->rationale,
                 'estimated_minutes' => $step->estimatedMinutes,
                 'completion_criterion' => $step->completionCriterion,
+                'instructions' => $step->instructions,
                 'status' => StepStatus::Pending,
                 'sort_order' => $index + 1,
                 'completed_at' => null,

@@ -200,11 +200,13 @@ final class RevisionController extends Controller
      * The view's lists: stored steps by id, how each revised step changes,
      * and the path as it reads after the revision. A completed step keeps
      * its stored title, time and optional flag when the revision is applied,
-     * so the "after" list shows those, not the candidate's.
+     * so the "after" list shows those, not the candidate's. A revised row's
+     * old and new instructions are step->instructionList() and
+     * replacement->instructions.
      *
      * @return array{
      *     stepsById: Collection<int, LearningStep>,
-     *     revisedItems: list<array{step: LearningStep, replacement: PlannedStep, retained: bool, returns: bool, textChanged: bool, criterionChanged: bool, optionalChanged: bool, from: ?int, to: ?int}>,
+     *     revisedItems: list<array{step: LearningStep, replacement: PlannedStep, retained: bool, returns: bool, textChanged: bool, instructionsChanged: bool, criterionChanged: bool, optionalChanged: bool, from: ?int, to: ?int}>,
      *     after: list<array{title: string, minutes: int, optional: bool, completed: bool, added: bool}>
      * }
      */
@@ -239,6 +241,7 @@ final class RevisionController extends Controller
                 'retained' => isset($retained[$step->id]),
                 'returns' => PathRevisionService::isNoLongerPartOfGoal($step),
                 'textChanged' => self::textChanged($step, $revised->replacement),
+                'instructionsChanged' => PathRevisionService::instructionsDiffer($step, $revised->replacement),
                 'criterionChanged' => $step->completion_criterion !== $revised->replacement->completionCriterion,
                 'optionalChanged' => (bool) $step->is_optional !== $revised->replacement->isOptional,
                 'from' => $positionOf[$step->id] ?? null,
@@ -278,7 +281,8 @@ final class RevisionController extends Controller
             || $step->completion_criterion !== $planned->completionCriterion
             || $step->skill_label !== $planned->skillLabel
             || $step->estimated_minutes !== $planned->estimatedMinutes
-            || (bool) $step->is_optional !== $planned->isOptional;
+            || (bool) $step->is_optional !== $planned->isOptional
+            || PathRevisionService::instructionsDiffer($step, $planned);
     }
 
     /**

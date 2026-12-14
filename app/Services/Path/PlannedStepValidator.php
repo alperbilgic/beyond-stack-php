@@ -23,6 +23,40 @@ final class PlannedStepValidator
 
     private const MAX_MINUTES = 240;
 
+    /** Fewest instructions a newly generated step carries. */
+    public const MIN_INSTRUCTIONS = 3;
+
+    /** Most instructions a newly generated step carries. */
+    public const MAX_INSTRUCTIONS = 5;
+
+    /** An instruction that numbers or bullets itself ("1. ", "2) ", "- ", "* "); the list is ordered already. */
+    public const NUMBERED_INSTRUCTION = '/^\s*(\d+[.)]|[-*])\s/u';
+
+    /**
+     * True for 3–5 trimmed, nonblank, unnumbered strings.
+     *
+     * @param  array<mixed>  $instructions
+     */
+    public static function instructionsAreValid(array $instructions): bool
+    {
+        if (! array_is_list($instructions)
+            || count($instructions) < self::MIN_INSTRUCTIONS
+            || count($instructions) > self::MAX_INSTRUCTIONS) {
+            return false;
+        }
+
+        foreach ($instructions as $instruction) {
+            if (! is_string($instruction)
+                || $instruction === ''
+                || trim($instruction) !== $instruction
+                || preg_match(self::NUMBERED_INSTRUCTION, $instruction) === 1) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /**
      * The path must cover the actionable gap exactly: one step per
      * NeedsPractice or Uncertain item, none for carried or excluded ones.
@@ -71,6 +105,10 @@ final class PlannedStepValidator
             if (trim($text) === '') {
                 $this->invalid("Step [{$step->outcomeKey}] has an empty field.");
             }
+        }
+
+        if (! self::instructionsAreValid($step->instructions)) {
+            $this->invalid("Step [{$step->outcomeKey}] needs 3 to 5 trimmed, nonblank, unnumbered instructions.");
         }
 
         if ($step->goalRequirementId !== $item->requirementId) {
