@@ -6,6 +6,7 @@ namespace Tests\Feature\Goals;
 
 use App\Data\GoalInterpretationResult;
 use App\Enums\GapStatus;
+use App\Enums\GoalStatus;
 use App\Enums\GoalType;
 use App\Enums\InterpretationMode;
 use App\Enums\RequirementSource;
@@ -13,6 +14,7 @@ use App\Enums\SkillIntent;
 use App\Models\Goal;
 use App\Models\GoalRequirement;
 use App\Models\Learner;
+use App\Models\LearningPath;
 use App\Models\Skill;
 use App\Services\Llm\LlmOutageSwitch;
 use App\Support\CurrentLearner;
@@ -310,6 +312,114 @@ class GoalFlowTest extends TestCase
 
         $this->put(route('goals.outcome.update', $goal), ['outcome' => str_repeat('a', 500)])
             ->assertSessionHasNoErrors();
+    }
+
+    public function test_established_goals_stay_readable_but_cannot_be_changed_here(): void
+    {
+        $this->withGapRoute();
+        $sql = Skill::query()->where('name', 'SQL')->firstOrFail();
+        $active = Goal::factory()->create([
+            'learner_id' => $this->learner->id,
+            'agreed_outcome' => 'Active outcome',
+            'status' => GoalStatus::Active,
+            'fallback_reason' => 'disabled',
+        ]);
+        $withPath = Goal::factory()->create(['learner_id' => $this->learner->id, 'agreed_outcome' => 'Path outcome']);
+        LearningPath::factory()->create(['goal_id' => $withPath->id]);
+
+        foreach ([$active, $withPath] as $goal) {
+            $target = GoalRequirement::factory()->create([
+                'goal_id' => $goal->id,
+                'source' => RequirementSource::Target,
+            ]);
+            $outcome = $goal->agreed_outcome;
+
+            $this->get(route('goals.outcome', $goal))
+                ->assertOk()
+                ->assertSee($goal->raw_input)
+                ->assertSee($outcome)
+                ->assertDontSee('name="outcome"', false)
+                ->assertDontSee('name="target_skill_ids[]"', false);
+
+            $this->put(route('goals.outcome.update', $goal), [
+                'outcome' => 'Rewritten',
+                'choose_skills' => '1',
+                'target_skill_ids' => [$sql->id],
+            ])
+                ->assertRedirect(route(Route::has('goals.edit') ? 'goals.edit' : 'goals.outcome', $goal))
+                ->assertSessionHas('status', 'This goal is already under way, so its outcome cannot be changed here.');
+
+            $this->assertSame($outcome, $goal->refresh()->agreed_outcome);
+            $this->assertSame([$target->id], $goal->requirements()->pluck('id')->all());
+        }
+    }
+
+    public function test_the_interpretation_decides_whether_the_outcome_page_is_skipped(): void
+    {
+        $this->withGapRoute();
+        $llm = FakeLlmClient::bind();
+
+        // The library alone would call this concrete; the interpretation does not.
+        $llm->willInterpret($this->interpretation('Learn to build APIs', 'Build one endpoint that returns tasks.', false));
+        $this->post(route('goals.store-description'), ['description' => 'Learn to build APIs'])
+            ->assertRedirect(route('goals.outcome', $this->learner->goals()->latest('id')->firstOrFail()));
+
+        // Concrete and reworded, outside what the library knows.
+        $llm->willInterpret($this->interpretation('A tomato watering timer', 'Ship a tomato watering timer.', true));
+        $response = $this->post(route('goals.store-description'), ['description' => 'A tomato watering timer']);
+        $response->assertRedirect(route('gap.show', $this->learner->goals()->latest('id')->firstOrFail()));
+        $response->assertSessionMissing('status');
+    }
+
+    public function test_concrete_goal_during_an_outage_announces_the_fallback_on_the_gap_page(): void
+    {
+        $this->withGapRoute();
+        $this->withSession([LlmOutageSwitch::SESSION_KEY => true]);
+
+        $response = $this->post(route('goals.store-description'), ['description' => self::CONCRETE_GOAL]);
+        $goal = $this->learner->goals()->sole();
+        $editor = route('goals.outcome', $goal, false);
+
+        $response->assertRedirect(route('gap.show', $goal))
+            ->assertSessionHas('status', self::UNAVAILABLE.' Do that at '.$editor);
+
+        $this->get($editor)
+            ->assertOk()
+            ->assertSee('name="outcome"', false)
+            ->assertSee('name="target_skill_ids[]"', false);
+    }
+
+    public function test_array_input_is_rejected_and_the_forms_still_render(): void
+    {
+        $goal = Goal::factory()->create(['learner_id' => $this->learner->id, 'agreed_outcome' => 'Saved outcome']);
+
+        $this->from(route('goals.outcome', $goal))
+            ->followingRedirects()
+            ->put(route('goals.outcome.update', $goal), ['outcome' => ['x'], 'scope_notes' => ['y']])
+            ->assertOk()
+            ->assertSee('Please fix the following')
+            ->assertSee('>Saved outcome</textarea>', false);
+
+        $this->from(route('goals.create'))
+            ->followingRedirects()
+            ->post(route('goals.store-description'), ['description' => ['x']])
+            ->assertOk()
+            ->assertSee('Please fix the following')
+            ->assertSee('required></textarea>', false);
+    }
+
+    private function interpretation(string $raw, string $outcome, bool $isConcrete): GoalInterpretationResult
+    {
+        return new GoalInterpretationResult(
+            rawGoal: $raw,
+            suggestedOutcome: $outcome,
+            goalType: GoalType::Project,
+            targetSkillIds: [],
+            isConcrete: $isConcrete,
+            scopeNotes: null,
+            mode: InterpretationMode::Llm,
+            fallbackReason: null,
+        );
     }
 
     /**

@@ -65,7 +65,7 @@
             @csrf
             <div class="form-field">
                 <label for="description">A role, a project or a new stack</label>
-                <textarea id="description" name="description" rows="3" maxlength="2000" required>{{ old('description') }}</textarea>
+                <textarea id="description" name="description" rows="3" maxlength="2000" required>{{ is_string(old('description')) ? old('description') : '' }}</textarea>
             </div>
             <div>
                 <button type="submit" class="btn btn-secondary">Describe my goal</button>

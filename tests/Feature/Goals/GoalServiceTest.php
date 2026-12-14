@@ -13,8 +13,11 @@ use App\Enums\LlmFailureReason;
 use App\Enums\RequirementSource;
 use App\Enums\SkillIntent;
 use App\Enums\SkillLevel;
+use App\Models\Goal;
+use App\Models\GoalRequirement;
 use App\Models\Learner;
 use App\Models\LearnerSkill;
+use App\Models\LearningPath;
 use App\Models\Skill;
 use App\Services\Capabilities\CapabilityLibrary;
 use App\Services\Goals\GoalService;
@@ -205,6 +208,108 @@ class GoalServiceTest extends TestCase
         $this->assertSame('Build a Laravel API that lists tasks.', $context->agreedOutcome);
         $this->assertSame(GoalType::Role, $context->goalType);
         $this->assertSame('No database yet.', $context->scopeNotes);
+    }
+
+    public function test_sync_targets_adds_and_removes_only_target_rows_and_is_idempotent(): void
+    {
+        $goal = Goal::factory()->create();
+        $php = Skill::query()->where('name', 'PHP')->firstOrFail();
+        $sql = Skill::query()->where('name', 'SQL')->firstOrFail();
+        $outcomeRow = GoalRequirement::factory()->create([
+            'goal_id' => $goal->id,
+            'skill_id' => $php->id,
+            'capability_key' => 'laravel:list-endpoint',
+            'source' => RequirementSource::Outcome,
+        ]);
+        $addedRow = GoalRequirement::factory()->create([
+            'goal_id' => $goal->id,
+            'skill_id' => $sql->id,
+            'capability_key' => 'testing:feature-tests',
+            'source' => RequirementSource::Added,
+        ]);
+
+        $this->service()->syncTargets($goal, [$sql->id, $php->id, $sql->id]);
+
+        $targets = $goal->requirements()->where('source', RequirementSource::Target)->orderBy('id')->get();
+        $this->assertSame([$sql->id, $php->id], $targets->pluck('skill_id')->all());
+        $this->assertSame(
+            [
+                app(CapabilityLibrary::class)->genericFor('SQL')->key,
+                app(CapabilityLibrary::class)->genericFor('PHP')->key,
+            ],
+            $targets->pluck('capability_key')->all(),
+        );
+        $this->assertSame(GapStatus::NeedsPractice, $targets[0]->gap_status);
+
+        // A repeated sync keeps the same rows and what has been decided about them.
+        $targets[0]->update(['gap_status' => GapStatus::Excluded]);
+        $this->service()->syncTargets($goal, [$sql->id, $php->id]);
+
+        $again = $goal->requirements()->where('source', RequirementSource::Target)->orderBy('id')->get();
+        $this->assertSame($targets->pluck('id')->all(), $again->pluck('id')->all());
+        $this->assertSame(GapStatus::Excluded, $again[0]->gap_status);
+
+        $this->service()->syncTargets($goal, [$php->id]);
+        $this->assertSame([$php->id], $goal->requirements()
+            ->where('source', RequirementSource::Target)->pluck('skill_id')->all());
+
+        $this->service()->syncTargets($goal, []);
+        $this->assertSame(
+            [$outcomeRow->id, $addedRow->id],
+            $goal->requirements()->orderBy('id')->pluck('id')->all(),
+        );
+    }
+
+    public function test_sync_targets_keeps_one_known_skill_and_one_target_requirement(): void
+    {
+        $learner = Learner::factory()->create();
+        $php = Skill::query()->where('name', 'PHP')->firstOrFail();
+        $goal = $this->service()->createFromSkills($learner, [$php->id], [$php->id]);
+
+        $this->service()->syncTargets($goal, [$php->id]);
+
+        $this->assertSame(1, $learner->skills()->where('skill_id', $php->id)->count());
+        $this->assertSame(SkillIntent::Known, $learner->skills()->sole()->intent);
+        $this->assertSame(1, $goal->requirements()->count());
+    }
+
+    public function test_describe_reports_the_interpretation_decision(): void
+    {
+        $learner = Learner::factory()->create();
+        FakeLlmClient::bind()->willInterpret(new GoalInterpretationResult(
+            rawGoal: 'Learn to build APIs',
+            suggestedOutcome: 'Build one endpoint that returns two tasks.',
+            goalType: GoalType::Stack,
+            targetSkillIds: [],
+            isConcrete: false,
+            scopeNotes: null,
+            mode: InterpretationMode::Llm,
+            fallbackReason: null,
+        ));
+
+        $described = $this->service()->describe($learner, 'Learn to build APIs');
+
+        $this->assertFalse($described['isConcrete']);
+        $this->assertSame('Build one endpoint that returns two tasks.', $described['goal']->agreed_outcome);
+    }
+
+    public function test_save_draft_writes_drafts_without_a_path_only(): void
+    {
+        $sql = Skill::query()->where('name', 'SQL')->firstOrFail();
+        $draft = Goal::factory()->create(['agreed_outcome' => 'Before']);
+        $active = Goal::factory()->create(['agreed_outcome' => 'Before', 'status' => GoalStatus::Active]);
+        $withPath = Goal::factory()->create(['agreed_outcome' => 'Before']);
+        LearningPath::factory()->create(['goal_id' => $withPath->id]);
+
+        $this->assertTrue($this->service()->saveDraft($draft, 'After', null, [$sql->id]));
+        $this->assertSame('After', $draft->refresh()->agreed_outcome);
+        $this->assertSame(1, $draft->requirements()->count());
+
+        foreach ([$active, $withPath] as $established) {
+            $this->assertFalse($this->service()->saveDraft($established, 'After', null, [$sql->id]));
+            $this->assertSame('Before', $established->refresh()->agreed_outcome);
+            $this->assertSame(0, $established->requirements()->count());
+        }
     }
 
     private function service(): GoalService

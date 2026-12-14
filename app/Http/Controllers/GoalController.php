@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
-use App\Enums\GapStatus;
 use App\Enums\InterpretationMode;
 use App\Enums\RequirementSource;
 use App\Http\Requests\DescribeGoalRequest;
@@ -26,6 +25,10 @@ use Illuminate\View\View;
  */
 final class GoalController extends Controller
 {
+    private const UNAVAILABLE = 'The AI assistant is unavailable. Your text is kept: write the outcome and choose the skills yourself.';
+
+    private const ESTABLISHED = 'This goal is already under way, so its outcome cannot be changed here.';
+
     public function __construct(
         private readonly CurrentLearner $currentLearner,
         private readonly GoalService $goals,
@@ -51,12 +54,22 @@ final class GoalController extends Controller
 
     public function storeDescription(DescribeGoalRequest $request): RedirectResponse
     {
-        $goal = $this->goals->createFromDescription($this->currentLearner->require(), $request->description());
+        ['goal' => $goal, 'isConcrete' => $isConcrete] = $this->goals->describe(
+            $this->currentLearner->require(),
+            $request->description(),
+        );
 
         // A learner who already wrote the outcome goes straight to the gap preview.
-        $route = $this->isConcrete($goal) && Route::has('gap.show') ? 'gap.show' : 'goals.outcome';
+        if (! $isConcrete || ! Route::has('gap.show')) {
+            return redirect()->route('goals.outcome', $goal);
+        }
 
-        return redirect()->route($route, $goal);
+        $redirect = redirect()->route('gap.show', $goal);
+
+        // The outcome page is skipped, so the fallback is announced here (D16).
+        return $goal->fallback_reason === null
+            ? $redirect
+            : $redirect->with('status', self::UNAVAILABLE.' Do that at '.route('goals.outcome', $goal, false));
     }
 
     public function outcome(int $goal): View
@@ -68,13 +81,17 @@ final class GoalController extends Controller
             ->with('skill')
             ->orderBy('id')
             ->get();
+        $isEditable = $this->goals->isEditable($goalModel);
         // The manual route: the LLM was unavailable or proposed no outcome.
-        $canPickSkills = $goalModel->fallback_reason !== null || $goalModel->agreed_outcome === null;
+        $canPickSkills = $isEditable
+            && ($goalModel->fallback_reason !== null || $goalModel->agreed_outcome === null);
 
         return view('goals.outcome', [
             'goal' => $goalModel,
             'selectedSkills' => $targets,
-            'isUnavailable' => $goalModel->fallback_reason !== null,
+            'isEditable' => $isEditable,
+            'hasPath' => $goalModel->paths()->exists(),
+            'unavailableNotice' => $isEditable && $goalModel->fallback_reason !== null ? self::UNAVAILABLE : null,
             'isBasicSuggestion' => $this->isBasicSuggestion($goalModel),
             'canPickSkills' => $canPickSkills,
             'skills' => $canPickSkills ? $this->catalog() : new Collection,
@@ -85,64 +102,24 @@ final class GoalController extends Controller
     {
         $goal = $request->goal();
 
-        $goal->getConnection()->transaction(function () use ($request, $goal): void {
-            $this->goals->updateOutcome($goal, $request->outcome(), $request->scopeNotes());
+        $isSaved = $this->goals->saveDraft(
+            $goal,
+            $request->outcome(),
+            $request->scopeNotes(),
+            $request->targetSkillIds(),
+        );
 
-            $skillIds = $request->targetSkillIds();
-            if ($skillIds !== null) {
-                $this->syncTargetSkills($goal, $skillIds);
-            }
-        });
+        if (! $isSaved) {
+            $route = Route::has('goals.edit') ? 'goals.edit' : 'goals.outcome';
+
+            return redirect()->route($route, $goal)->with('status', self::ESTABLISHED);
+        }
 
         if (Route::has('gap.show')) {
             return redirect()->route('gap.show', $goal);
         }
 
         return redirect()->route('goals.outcome', $goal)->with('status', 'Outcome saved');
-    }
-
-    /**
-     * Makes the goal's catalog targets match the picker. Rows derived from the
-     * outcome and private proposal targets are left alone.
-     *
-     * @param  list<int>  $skillIds
-     */
-    private function syncTargetSkills(Goal $goal, array $skillIds): void
-    {
-        $goal->requirements()
-            ->where('source', RequirementSource::Target)
-            ->whereNotNull('skill_id')
-            ->whereNull('skill_proposal_id')
-            ->whereNotIn('skill_id', $skillIds)
-            ->delete();
-
-        $presentKeys = $goal->requirements()->pluck('capability_key')->all();
-        $presentIds = $goal->requirements()->where('source', RequirementSource::Target)->pluck('skill_id')->all();
-
-        foreach (Skill::query()->whereIn('id', $skillIds)->orderBy('id')->get() as $skill) {
-            $capability = $this->capabilities->genericFor($skill->name);
-
-            if (in_array($capability->key, $presentKeys, true) || in_array($skill->id, $presentIds, true)) {
-                continue;
-            }
-
-            $goal->requirements()->create([
-                'skill_id' => $skill->id,
-                'capability_key' => $capability->key,
-                'source' => RequirementSource::Target,
-                'required_level' => $capability->requiredLevel,
-                'reason' => $capability->reason,
-                'gap_status' => GapStatus::NeedsPractice,
-                'is_essential' => $capability->essential,
-            ]);
-        }
-    }
-
-    private function isConcrete(Goal $goal): bool
-    {
-        return $goal->agreed_outcome !== null
-            && ($goal->agreed_outcome === trim($goal->raw_input)
-                || $this->capabilities->isConcreteOutcome($goal->raw_input));
     }
 
     /**
