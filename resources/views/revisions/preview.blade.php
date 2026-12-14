@@ -22,12 +22,16 @@
     <div class="stack">
         <h1>{{ $heading }}</h1>
         <p><strong>{{ $goal->agreed_outcome ?? $goal->raw_input }}</strong></p>
-        <p class="muted">Nothing changes until you apply this revision. Completed exercises keep their credit.</p>
+        <p class="muted">Your path does not change until you apply this revision. Completed exercises keep their credit.</p>
     </div>
 
     @if ($llmStillUnavailable)
         <x-alert type="warning">
-            The LLM is still unavailable, so your path stays a {{ $candidateMode->label() }}. Try again later.
+            The LLM is still unavailable, so your path stays a {{ $candidateMode->label() }}. Try Retry personalization later.
+        </x-alert>
+    @elseif ($llmUnavailable)
+        <x-alert type="warning">
+            The LLM is unavailable, so this revision uses a {{ $candidateMode->label() }}. Try Retry personalization later.
         </x-alert>
     @endif
 
@@ -84,6 +88,13 @@
                                 @endif
                                 <p>{{ $item['replacement']->exercise }}</p>
                                 <p class="muted">{{ $item['replacement']->rationale }}</p>
+                                @if ($item['criterionChanged'])
+                                    <p>Done when: {{ $item['replacement']->completionCriterion }}</p>
+                                    <p class="muted">Was: {{ $item['step']->completion_criterion }}</p>
+                                @endif
+                                @if ($item['optionalChanged'])
+                                    <p>{{ $item['replacement']->isOptional ? 'Now optional.' : 'Now required.' }}</p>
+                                @endif
                             @endif
                         @endif
                     </li>
@@ -128,17 +139,17 @@
 
     @if (! $preview->isEmpty() || $modeChanges)
         <x-card title="Your path after this revision">
-            <ol>
+            <ol class="revision-after">
                 @foreach ($after as $entry)
                     <li>
-                        {{ $entry['planned']->title }}
-                        <span class="muted">({{ $entry['planned']->estimatedMinutes }} minutes)</span>
+                        {{ $entry['title'] }}
+                        <span class="muted">({{ $entry['minutes'] }} minutes)</span>
                         @if ($entry['completed'])
                             <x-badge tone="success">Completed</x-badge>
                         @elseif ($entry['added'])
                             <x-badge tone="info">New</x-badge>
                         @endif
-                        @if ($entry['planned']->isOptional)
+                        @if ($entry['optional'])
                             <x-badge tone="muted">Optional</x-badge>
                         @endif
                     </li>
@@ -151,6 +162,7 @@
         @if ($canApply)
             <form method="POST" action="{{ route('revision.apply', $goal) }}">
                 @csrf
+                <input type="hidden" name="preview" value="{{ $token }}">
                 @if ($source !== null)
                     <input type="hidden" name="source" value="{{ $source }}">
                 @endif

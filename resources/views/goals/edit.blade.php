@@ -11,8 +11,9 @@
 
     <x-card title="What you will be able to show">
         <p class="muted">
-            Your path already follows this outcome. After you save, you see how the path would change and
-            choose whether to apply it. Completed exercises keep their credit.
+            Your path already follows this outcome. Saving keeps the new outcome; you then see how the path
+            would change and choose whether to apply it. Your path and skill gap change only when you apply.
+            Completed exercises keep their credit.
         </p>
 
         <form method="POST" action="{{ route('goals.update', $goal) }}" class="stack">

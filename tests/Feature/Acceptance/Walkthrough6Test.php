@@ -75,7 +75,8 @@ class Walkthrough6Test extends TestCase
         $this->assertSame(0, $path->steps()->where('outcome_key', 'auth:restrict-access')->count());
 
         // Apply: the completed endpoint exercise sits alongside the new auth work.
-        $this->post(route('revision.apply', $goal), ['source' => 'goal'])
+        $this->assertSame(1, preg_match('/name="preview" value="([^"]+)"/', $preview, $shown), 'The preview has an apply form.');
+        $this->post(route('revision.apply', $goal), ['preview' => $shown[1], 'source' => 'goal'])
             ->assertRedirect(route('path.show', $goal));
 
         $list->refresh();

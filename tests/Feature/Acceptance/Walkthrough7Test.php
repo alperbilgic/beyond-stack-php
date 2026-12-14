@@ -97,14 +97,16 @@ class Walkthrough7Test extends TestCase
         // Retry personalization, preview, apply.
         $this->post(route('path.retry', $goal))
             ->assertRedirect(route('revision.preview', ['goal' => $goal, 'source' => 'retry']));
-        $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'retry']))
+        $preview = (string) $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'retry']))
             ->assertOk()
             ->assertSee('Personalized path')
             ->assertSee('class="diff-retained', false)
-            ->assertSee($first->title);
+            ->assertSee($first->title)
+            ->getContent();
         $this->assertSame(PathGenerationMode::BasicFallback, $path->refresh()->generation_mode);
 
-        $this->post(route('revision.apply', $goal), ['source' => 'retry'])
+        $this->assertSame(1, preg_match('/name="preview" value="([^"]+)"/', $preview, $shown), 'The preview has an apply form.');
+        $this->post(route('revision.apply', $goal), ['preview' => $shown[1], 'source' => 'retry'])
             ->assertRedirect(route('path.show', $goal));
         $this->assertSame(1, $fake->calls('personalizePath'));
 

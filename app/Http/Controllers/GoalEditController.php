@@ -47,7 +47,8 @@ final class GoalEditController extends Controller
             return redirect()->route('gap.show', $goal)->with('status', 'Outcome saved. The gap now follows it.');
         }
 
-        return redirect()->route('revision.preview', ['goal' => $goal, 'source' => 'goal']);
+        return redirect()->route('revision.preview', ['goal' => $goal, 'source' => 'goal'])
+            ->with('status', 'Outcome saved. Your path changes only when you apply the revision below.');
     }
 
     /**

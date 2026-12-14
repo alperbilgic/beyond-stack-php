@@ -31,6 +31,7 @@ use Database\Seeders\LearnerSeeder;
 use Database\Seeders\SkillCatalogSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
+use Illuminate\Testing\TestResponse;
 use Tests\Support\FakeLlmClient;
 use Tests\TestCase;
 
@@ -94,9 +95,9 @@ class RevisionFlowTest extends TestCase
         $completedAt = $list->completed_at?->toDateTimeString();
 
         $this->put(route('goals.update', $goal), ['outcome' => self::AUTH_API]);
-        $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'goal']))->assertOk();
+        $html = (string) $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'goal']))->assertOk()->getContent();
 
-        $this->post(route('revision.apply', $goal))->assertRedirect(route('path.show', $goal));
+        $this->applyShown($goal, $html)->assertRedirect(route('path.show', $goal));
 
         $list->refresh();
         $this->assertSame(StepStatus::Completed, $list->status);
@@ -104,6 +105,11 @@ class RevisionFlowTest extends TestCase
         $auth = $path->steps()->where('outcome_key', self::AUTH)->sole();
         $this->assertSame(StepStatus::Pending, $auth->status);
         $this->assertSame(1, $goal->paths()->count());
+        $this->assertSame(
+            $goal->requirements()->where('capability_key', self::AUTH)->sole()->id,
+            $auth->goal_requirement_id,
+            'The new step links to the requirement stored on apply.',
+        );
 
         $this->get(route('path.show', $goal))
             ->assertOk()
@@ -132,7 +138,7 @@ class RevisionFlowTest extends TestCase
             ->getContent();
         $this->assertStringContainsString('Automation Testing', $this->section($html, 'diff-added'));
 
-        $this->post(route('revision.apply', $goal))->assertRedirect(route('path.show', $goal));
+        $this->applyShown($goal, $html)->assertRedirect(route('path.show', $goal));
         $this->assertSame(1, $path->steps()->where('outcome_key', 'testing:feature-tests')->count());
         $this->assertSame(1, $goal->paths()->count());
     }
@@ -193,7 +199,7 @@ class RevisionFlowTest extends TestCase
         $this->assertSame($before, $this->snapshot($path));
         $this->assertSame(PathGenerationMode::BasicFallback, $path->refresh()->generation_mode);
 
-        $this->post(route('revision.apply', $goal))->assertRedirect(route('path.show', $goal));
+        $this->applyShown($goal, $html)->assertRedirect(route('path.show', $goal));
 
         $path->refresh();
         $this->assertSame(PathGenerationMode::Personalized, $path->generation_mode);
@@ -212,14 +218,15 @@ class RevisionFlowTest extends TestCase
         FakeLlmClient::bind()->willPersonalize(new PersonalizedPathResult(array_values($same), PathGenerationMode::Personalized, null));
 
         $this->post(route('path.retry', $goal));
-        $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'retry']))
+        $html = (string) $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'retry']))
             ->assertOk()
             ->assertSee('Basic path (LLM unavailable)')
             ->assertSee('Personalized path')
             ->assertDontSee('No changes')
-            ->assertSee('action="'.route('revision.apply', $goal).'"', false);
+            ->assertSee('action="'.route('revision.apply', $goal).'"', false)
+            ->getContent();
 
-        $this->post(route('revision.apply', $goal))->assertRedirect(route('path.show', $goal));
+        $this->applyShown($goal, $html)->assertRedirect(route('path.show', $goal));
         $this->assertSame(PathGenerationMode::Personalized, $path->refresh()->generation_mode);
     }
 
@@ -240,30 +247,204 @@ class RevisionFlowTest extends TestCase
     public function test_stale_preview_is_recomputed_on_apply(): void
     {
         [$goal, $path] = $this->builtPathWithListCompleted();
+        $before = $this->snapshot($path);
+        $requirements = $this->requirementsOf($goal);
 
         // The learner previews adding authentication...
         $this->put(route('goals.update', $goal), ['outcome' => self::AUTH_API]);
-        $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'goal']))->assertOk();
+        $html = (string) $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'goal']))->assertOk()->getContent();
+        $this->assertStringContainsString('Restrict', $this->section($html, 'diff-added'));
 
         // ...then, in another tab, takes authentication out again.
         $this->put(route('goals.update', $goal), ['outcome' => self::TASK_API]);
 
-        // Form data naming steps or a candidate is ignored.
-        $this->post(route('revision.apply', $goal), [
+        // Applying the first tab's form changes nothing and asks for a new
+        // look; form data naming steps or a candidate is ignored.
+        $this->applyShown($goal, $html, [
+            'source' => 'goal',
             'candidate' => ['steps' => [['outcomeKey' => self::AUTH]]],
             'added' => [self::AUTH],
             'removedStepIds' => [$this->stepFor($path, self::LIST)->id],
-        ])->assertRedirect(route('path.show', $goal));
+        ])
+            ->assertRedirect(route('revision.preview', ['goal' => $goal, 'source' => 'goal']))
+            ->assertSessionHas('status');
 
-        $this->assertSame(0, $path->steps()->where('outcome_key', self::AUTH)->count());
-        $this->assertSame(StepStatus::Completed, $this->stepFor($path, self::LIST)->status);
+        $this->assertSame($before, $this->snapshot($path));
+        $this->assertSame($requirements, $this->requirementsOf($goal));
 
-        // A no-change preview followed by a goal change applies the current goal.
+        // The recomputed preview shows the current goal: nothing to apply.
         $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'goal']))->assertSee('No changes');
-        $goal->refresh()->update(['agreed_outcome' => self::AUTH_API]);
+    }
 
-        $this->post(route('revision.apply', $goal))->assertRedirect(route('path.show', $goal));
-        $this->assertSame(1, $path->steps()->where('outcome_key', self::AUTH)->count());
+    public function test_apply_needs_a_shown_preview_and_never_calls_the_llm(): void
+    {
+        [$goal, $path] = $this->builtPathWithListCompleted();
+        $before = $this->snapshot($path);
+        $goal->refresh()->update(['agreed_outcome' => self::AUTH_API]);
+        $fake = FakeLlmClient::bind()->willPersonalize($this->personalized($path));
+
+        $this->post(route('revision.apply', $goal), ['source' => 'goal'])
+            ->assertRedirect(route('revision.preview', ['goal' => $goal, 'source' => 'goal']))
+            ->assertSessionHas('status');
+        $this->post(route('revision.apply', $goal), ['preview' => 'not-a-shown-preview'])
+            ->assertRedirect(route('revision.preview', $goal));
+
+        $this->assertSame(0, $fake->calls('personalizePath'));
+        $this->assertSame($before, $this->snapshot($path));
+        $this->assertSame(0, $goal->requirements()->where('capability_key', self::AUTH)->count());
+    }
+
+    public function test_each_preview_form_applies_the_revision_it_showed(): void
+    {
+        [$goal, $path] = $this->builtPathWithListCompleted();
+        $create = $this->stepFor($path, self::CREATE);
+
+        $fake = FakeLlmClient::bind()->willPersonalize($this->personalized($path, 'First tab: '));
+        $first = (string) $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'retry']))->assertOk()->getContent();
+
+        $fake->willPersonalize($this->personalized($path, 'Second tab: '));
+        $second = (string) $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'retry']))->assertOk()->getContent();
+        $this->assertStringContainsString(e('Second tab: '.$create->title), $second);
+
+        $this->applyShown($goal, $first)->assertRedirect(route('path.show', $goal));
+
+        $this->assertSame('First tab: '.$create->title, $create->refresh()->title);
+    }
+
+    public function test_repeating_an_applied_submission_changes_nothing(): void
+    {
+        [$goal, $path] = $this->builtPathWithListCompleted();
+        $fake = FakeLlmClient::bind()->willPersonalize($this->personalized($path));
+        $html = (string) $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'retry']))->assertOk()->getContent();
+        $this->applyShown($goal, $html)->assertRedirect(route('path.show', $goal));
+        $applied = $this->snapshot($path);
+
+        $fake->willPersonalize($this->personalized($path, 'Again: '));
+        $this->applyShown($goal, $html)
+            ->assertRedirect(route('path.show', $goal))
+            ->assertSessionHas('status', 'This revision is already applied.');
+
+        $this->assertSame($applied, $this->snapshot($path));
+        $this->assertSame(1, $fake->calls('personalizePath'), 'Only the preview asked the LLM.');
+    }
+
+    public function test_preview_then_keep_my_current_path_leaves_requirements_and_step_links(): void
+    {
+        [$goal, $path] = $this->builtPathWithListCompleted(self::AUTH_API);
+        $auth = $this->stepFor($path, self::AUTH);
+        $this->assertNotNull($auth->goal_requirement_id);
+        $requirements = $this->requirementsOf($goal);
+        $links = $this->linksOf($path);
+
+        // The edit drops authentication from the goal.
+        $this->put(route('goals.update', $goal), ['outcome' => self::TASK_API])
+            ->assertRedirect(route('revision.preview', ['goal' => $goal, 'source' => 'goal']));
+        $html = (string) $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'goal']))
+            ->assertOk()
+            ->assertSee('Keep my current path')
+            ->getContent();
+        $this->assertStringContainsString(e($auth->title), $this->section($html, 'diff-removed'));
+
+        $this->assertSame($requirements, $this->requirementsOf($goal));
+        $this->assertSame($links, $this->linksOf($path));
+
+        // Keep my current path.
+        $this->get(route('path.show', $goal))->assertOk()->assertSee($auth->title);
+        $this->assertSame($requirements, $this->requirementsOf($goal));
+        $this->assertSame($links, $this->linksOf($path));
+
+        // Applying stores the gap and drops the pending step with it.
+        $this->applyShown($goal, $html)->assertRedirect(route('path.show', $goal));
+        $this->assertSame(0, $goal->requirements()->where('capability_key', self::AUTH)->count());
+        $this->assertSame(0, $path->steps()->where('outcome_key', self::AUTH)->count());
+        $list = $this->stepFor($path, self::LIST);
+        $this->assertSame($links[$list->id], $list->goal_requirement_id);
+    }
+
+    public function test_path_after_the_revision_matches_the_applied_path(): void
+    {
+        [$goal, $path] = $this->builtPathWithListCompleted();
+        $list = $this->stepFor($path, self::LIST);
+        $list->update(['is_optional' => true]);
+        $stored = [$list->title, $list->estimated_minutes, true];
+        $steps = [];
+        foreach ($path->steps()->orderBy('sort_order')->get() as $step) {
+            $steps[] = new PlannedStep(
+                $step->outcome_key,
+                $step->skill_label,
+                'Personalized: '.$step->title,
+                $step->exercise,
+                $step->rationale,
+                $step->estimated_minutes + 7,
+                $step->completion_criterion,
+                $step->goal_requirement_id,
+                false,
+            );
+        }
+        FakeLlmClient::bind()->willPersonalize(new PersonalizedPathResult($steps, PathGenerationMode::Personalized, null));
+
+        $html = (string) $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'retry']))->assertOk()->getContent();
+        $after = $this->section($html, 'revision-after');
+        $this->assertStringContainsString(e($list->title), $after);
+        $this->assertStringNotContainsString(e('Personalized: '.$list->title), $after);
+        $this->assertStringContainsString('Optional', $after);
+
+        $this->applyShown($goal, $html)->assertRedirect(route('path.show', $goal));
+
+        $expected = '';
+        foreach ($path->steps()->get()->sortBy('sort_order') as $step) {
+            $expected .= $step->title.' ('.$step->estimated_minutes.' minutes)'.($step->is_optional ? ' Optional' : '')."\n";
+        }
+        $this->assertSame($expected, $this->afterListText($after));
+        $list->refresh();
+        $this->assertSame($stored, [$list->title, $list->estimated_minutes, (bool) $list->is_optional], 'The completed step keeps its stored values.');
+    }
+
+    public function test_outage_warning_follows_the_candidate_not_the_source(): void
+    {
+        [$goal, $path] = $this->builtPathWithListCompleted();
+        $llm = $this->switchableLlm();
+        app()->instance(LlmClientInterface::class, $llm);
+
+        // A basic path and the LLM still down: every source warns.
+        foreach ([[], ['source' => 'goal'], ['source' => 'gap'], ['source' => 'retry'], ['source' => 'review']] as $query) {
+            $this->get(route('revision.preview', ['goal' => $goal, ...$query]))
+                ->assertOk()
+                ->assertSee('The LLM is still unavailable');
+        }
+
+        // The LLM is back: no warning.
+        $llm->next = $this->personalized($path);
+        $html = (string) $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'retry']))
+            ->assertDontSee('The LLM is still unavailable')
+            ->assertDontSee('The LLM is unavailable')
+            ->getContent();
+        $this->applyShown($goal, $html)->assertRedirect(route('path.show', $goal));
+        $this->assertSame(PathGenerationMode::Personalized, $path->refresh()->generation_mode);
+
+        // A personalized path and the LLM down again: every source warns.
+        $llm->next = null;
+        foreach ([[], ['source' => 'goal'], ['source' => 'retry']] as $query) {
+            $this->get(route('revision.preview', ['goal' => $goal, ...$query]))
+                ->assertOk()
+                ->assertSee('The LLM is unavailable, so this revision uses a Basic path (LLM unavailable)');
+        }
+    }
+
+    public function test_criterion_only_change_is_shown(): void
+    {
+        [$goal, $path] = $this->builtPathWithListCompleted();
+        $create = $this->stepFor($path, self::CREATE);
+        $steps = array_map(
+            fn (LearningStep $s): PlannedStep => new PlannedStep($s->outcome_key, $s->skill_label, $s->title, $s->exercise, $s->rationale, $s->estimated_minutes, $s->id === $create->id ? 'A test posts a task and gets 201.' : $s->completion_criterion, $s->goal_requirement_id, (bool) $s->is_optional),
+            $path->steps()->orderBy('sort_order')->get()->all(),
+        );
+        FakeLlmClient::bind()->willPersonalize(new PersonalizedPathResult(array_values($steps), PathGenerationMode::Personalized, null));
+
+        $html = (string) $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'retry']))->assertOk()->getContent();
+        $revised = $this->section($html, 'diff-revised');
+        $this->assertStringContainsString('Done when: A test posts a task and gets 201.', $revised);
+        $this->assertStringContainsString(e('Was: '.$create->completion_criterion), $revised);
     }
 
     public function test_gap_changed_while_the_candidate_was_generated_is_not_applied(): void
@@ -272,14 +453,16 @@ class RevisionFlowTest extends TestCase
         $before = $this->snapshot($path);
         $goal->refresh()->update(['agreed_outcome' => self::AUTH_API]);
 
-        // Another request changes the goal while the LLM works on this one.
+        // Another request changes the goal while the LLM works on this preview.
         app()->instance(LlmClientInterface::class, $this->llmThatChangesTheGoal($goal, self::TASK_API.' Store tasks in SQL.'));
+        $html = (string) $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'goal']))->assertOk()->getContent();
 
-        $this->post(route('revision.apply', $goal), ['source' => 'goal'])
+        $this->applyShown($goal, $html, ['source' => 'goal'])
             ->assertRedirect(route('revision.preview', ['goal' => $goal, 'source' => 'goal']))
             ->assertSessionHas('status');
 
         $this->assertSame($before, $this->snapshot($path));
+        $this->assertSame(0, $goal->requirements()->where('capability_key', self::AUTH)->count());
     }
 
     public function test_superseded_path_redirects_to_the_current_path(): void
@@ -287,6 +470,7 @@ class RevisionFlowTest extends TestCase
         [$goal, $path] = $this->builtPathWithListCompleted();
         $before = $this->snapshot($path);
         $goal->refresh()->update(['agreed_outcome' => self::AUTH_API]);
+        $html = (string) $this->get(route('revision.preview', ['goal' => $goal, 'source' => 'goal']))->assertOk()->getContent();
 
         $newer = null;
         GoalRequirement::saved(function () use (&$newer, $goal): void {
@@ -297,7 +481,7 @@ class RevisionFlowTest extends TestCase
             ]);
         });
 
-        $this->post(route('revision.apply', $goal))
+        $this->applyShown($goal, $html)
             ->assertRedirect(route('path.show', $goal))
             ->assertSessionHas('status');
 
@@ -371,7 +555,7 @@ class RevisionFlowTest extends TestCase
         $this->get(route('goals.edit', $goal))->assertRedirect(route('learners.index'));
     }
 
-    public function test_preview_and_apply_allow_a_slow_llm_more_than_the_default_time_limit(): void
+    public function test_preview_allows_a_slow_llm_more_than_the_default_time_limit(): void
     {
         [$goal] = $this->builtPathWithListCompleted();
         $original = ini_get('max_execution_time');
@@ -379,10 +563,6 @@ class RevisionFlowTest extends TestCase
         try {
             set_time_limit(30);
             $this->get(route('revision.preview', $goal))->assertOk();
-            $this->assertGreaterThanOrEqual(60, (int) ini_get('max_execution_time'));
-
-            set_time_limit(30);
-            $this->post(route('revision.apply', $goal))->assertRedirect(route('path.show', $goal));
             $this->assertGreaterThanOrEqual(60, (int) ini_get('max_execution_time'));
 
             // An unlimited run stays unlimited.
@@ -453,10 +633,10 @@ class RevisionFlowTest extends TestCase
      *
      * @return array{Goal, LearningPath}
      */
-    private function builtPathWithListCompleted(): array
+    private function builtPathWithListCompleted(string $outcome = self::TASK_API): array
     {
         $learner = $this->selectSeeded('django-api-builder');
-        $this->post(route('goals.store-description'), ['description' => self::TASK_API]);
+        $this->post(route('goals.store-description'), ['description' => $outcome]);
         $goal = $learner->goals()->sole();
         $this->post(route('path.build', $goal))->assertRedirect(route('path.show', $goal));
         $path = $goal->paths()->sole();
@@ -479,15 +659,15 @@ class RevisionFlowTest extends TestCase
     /**
      * The stored steps with personalized text, keys and order unchanged.
      */
-    private function personalized(LearningPath $path): PersonalizedPathResult
+    private function personalized(LearningPath $path, string $prefix = 'Personalized: '): PersonalizedPathResult
     {
         $steps = [];
         foreach ($path->steps()->get() as $step) {
             $steps[] = new PlannedStep(
                 $step->outcome_key,
                 $step->skill_label,
-                'Personalized: '.$step->title,
-                'Personalized: '.$step->exercise,
+                $prefix.$step->title,
+                $prefix.$step->exercise,
                 'Personalized for your Django experience.',
                 $step->estimated_minutes,
                 $step->completion_criterion,
@@ -524,6 +704,33 @@ class RevisionFlowTest extends TestCase
         };
     }
 
+    /**
+     * An LLM client that answers with $next, or is unavailable while it is
+     * null. Tests change $next on the bound instance between requests.
+     */
+    private function switchableLlm(): object
+    {
+        return new class implements LlmClientInterface
+        {
+            public ?PersonalizedPathResult $next = null;
+
+            public function extractProfileFromCv(string $cvText, array $catalogSkills): CvExtractionResult
+            {
+                throw new LlmUnavailableException(LlmFailureReason::Disabled);
+            }
+
+            public function interpretGoal(string $rawGoal, array $selectedSkills, array $catalogSkills): GoalInterpretationResult
+            {
+                throw new LlmUnavailableException(LlmFailureReason::Disabled);
+            }
+
+            public function personalizePath(LearnerContext $context, GoalContext $goal, GapReport $gap): PersonalizedPathResult
+            {
+                return $this->next ?? throw new LlmUnavailableException(LlmFailureReason::Transport);
+            }
+        };
+    }
+
     private function makeStep(LearningPath $path, string $key, string $title, int $minutes, int $sortOrder, bool $completed = false): LearningStep
     {
         return LearningStep::factory()->for($path, 'path')->create([
@@ -545,6 +752,55 @@ class RevisionFlowTest extends TestCase
     private function plannedFrom(LearningStep $s): PlannedStep
     {
         return new PlannedStep($s->outcome_key, $s->skill_label, $s->title, $s->exercise, $s->rationale, $s->estimated_minutes, $s->completion_criterion, $s->goal_requirement_id, (bool) $s->is_optional);
+    }
+
+    /**
+     * Posts the apply form of the preview page, with its shown-preview token.
+     *
+     * @param  array<string, mixed>  $extra
+     */
+    private function applyShown(Goal $goal, string $previewHtml, array $extra = []): TestResponse
+    {
+        $this->assertSame(1, preg_match('/name="preview" value="([^"]+)"/', $previewHtml, $m), 'The preview has no apply form.');
+
+        return $this->post(route('revision.apply', $goal), ['preview' => $m[1], ...$extra]);
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function requirementsOf(Goal $goal): array
+    {
+        return array_values($goal->requirements()->orderBy('id')->get()->map(fn (GoalRequirement $r): array => $r->attributesToArray())->all());
+    }
+
+    /**
+     * @return array<int, ?int> goal_requirement_id by step id
+     */
+    private function linksOf(LearningPath $path): array
+    {
+        /** @var array<int, ?int> */
+        return $path->steps()->orderBy('id')->pluck('goal_requirement_id', 'id')->all();
+    }
+
+    /**
+     * The "after" list as text, without its Completed and New badges: one
+     * "title (n minutes)[ Optional]" line per step.
+     */
+    private function afterListText(string $html): string
+    {
+        $end = strpos($html, '</ol>');
+        $list = substr($html, 0, $end === false ? strlen($html) : $end);
+        preg_match_all('/<li>(.*?)<\/li>/s', $list, $items);
+
+        $text = '';
+        foreach ($items[1] as $item) {
+            $withoutStatus = (string) preg_replace('/<span class="badge badge-(success|info)">[^<]*<\/span>/', '', $item);
+            $line = preg_replace('/\s+/', ' ', trim(strip_tags($withoutStatus)));
+            $text .= html_entity_decode((string) $line, ENT_QUOTES)."\n";
+        }
+
+        return $text;
     }
 
     private function stepFor(LearningPath $path, string $key): LearningStep

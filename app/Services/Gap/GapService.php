@@ -86,8 +86,41 @@ final class GapService
     public function report(Goal $goal): GapReport
     {
         $profile = $this->profile($this->learnerOf($goal));
-        $covered = $this->coveredSkillIds((string) $goal->agreed_outcome);
         $rows = $goal->requirements()->with(['skill', 'proposal'])->orderBy('id')->get()->values()->all();
+
+        return $this->reportOf($goal, $rows, $profile);
+    }
+
+    /**
+     * The report recalculate would return, without writing anything: the
+     * requirements are derived and classified in memory, keeping the
+     * learner's stored edits as recalculate does. A requirement recalculate
+     * would add has no id yet (its requirementId is null); one it would
+     * delete is left out.
+     */
+    public function project(Goal $goal): GapReport
+    {
+        $profile = $this->profile($this->learnerOf($goal));
+        $existing = $goal->requirements()->with(['skill', 'proposal'])->orderBy('id')->get()->values()->all();
+
+        $rows = [];
+        foreach ($this->plan($existing, (string) $goal->agreed_outcome) as $entry) {
+            $rows[] = $this->staged($goal, $entry, $profile);
+        }
+
+        return $this->reportOf($goal, $rows, $profile);
+    }
+
+    /**
+     * Classifies the requirement rows against the learner's profile. A
+     * target the goal's outcome already covers is not listed on its own.
+     *
+     * @param  list<GoalRequirement>  $rows
+     * @param  Profile  $profile
+     */
+    private function reportOf(Goal $goal, array $rows, array $profile): GapReport
+    {
+        $covered = $this->coveredSkillIds((string) $goal->agreed_outcome);
 
         $items = [];
         $supports = [];
@@ -288,6 +321,21 @@ final class GapService
      */
     private function persist(Goal $goal, array $entry, array $profile): GoalRequirement
     {
+        $row = $this->staged($goal, $entry, $profile);
+        $row->save();
+
+        return $row;
+    }
+
+    /**
+     * The requirement row as recalculate stores it, filled but not saved,
+     * with its skill and proposal relations in step with the new values.
+     *
+     * @param  PlanEntry  $entry
+     * @param  Profile  $profile
+     */
+    private function staged(Goal $goal, array $entry, array $profile): GoalRequirement
+    {
         $capability = $entry['capability'];
         $row = $entry['row'] ?? new GoalRequirement(['goal_id' => $goal->id]);
         $excluded = $row->exists && self::gapStatus($row->gap_status) === GapStatus::Excluded;
@@ -318,7 +366,12 @@ final class GapService
             ]);
         }
 
-        $row->save();
+        if (! $row->relationLoaded('skill') || $row->skill?->id !== $entry['skillId']) {
+            $row->setRelation('skill', $entry['skillId'] !== null ? Skill::query()->find($entry['skillId']) : null);
+        }
+        if (! $row->relationLoaded('proposal')) {
+            $row->setRelation('proposal', null);
+        }
 
         return $row;
     }
