@@ -37,7 +37,7 @@ merge = "(test -f vendor/autoload.php || composer install --no-interaction --no-
 prepare = "composer install --no-interaction --no-progress && (test -f .env || (cp .env.example .env && php artisan key:generate --ansi)) && (test -f database/database.sqlite || touch database/database.sqlite)"
 
 [slots]
-dirs = ["vendor"]
+dirs = []  # no shared vendor: a symlinked vendor makes Laravel resolve the slot as its base path
 count = 6
 workers = 4
 trim = ["incremental"]
@@ -76,3 +76,8 @@ worker = """- End every commit message with a Decision: D<n> trailer matching do
 - Run composer check before DONE."""
 reviewer = """- Reject code that departs from docs/plans/00-contracts.md or docs/decisions.md.
 - Verify declare(strict_types=1), idiomatic PHP/Laravel structure, Decision: D<n> commit trailers, .worklog/README.md under 200 lines, and zero secrets or local paths."""
+
+# Claude agents start on the Rulerpad account that has a working subscription
+# (the default login is past due). Adds `--account` to `rulerpad start claude`.
+[harness.claude]
+account = "acct-2"
