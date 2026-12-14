@@ -295,8 +295,9 @@ final class ProposalService
 
     /**
      * The learner's goals with a path whose skill gap an approved or matched
-     * proposal affects, newest first. Each gap is read as a revision preview
-     * would derive it, without writing.
+     * proposal affects, newest first. Each gap is read, without writing, as a
+     * revision preview would derive it; for a learning target the stored
+     * requirements count too.
      *
      * @return list<Goal>
      */
@@ -330,6 +331,13 @@ final class ProposalService
         $known = self::skillIntent($proposal->intent) === SkillIntent::Known;
         $showsApis = in_array($skill->name, [...LearnerEvidence::ENDPOINT_FRAMEWORKS, ...LearnerEvidence::API_SKILLS], true);
         $proposedName = mb_strtolower(trim($proposal->proposed_name));
+
+        // A match can fold the proposal's requirement into a target the goal
+        // already had. The derived gap hides that target while the outcome
+        // covers it, yet the revision still changes the merged exercise.
+        if (! $known && $goal->requirements()->where('skill_id', $skill->id)->exists()) {
+            return true;
+        }
 
         foreach ($this->gap->project($goal)->items as $item) {
             if ($item->status === GapStatus::Excluded) {

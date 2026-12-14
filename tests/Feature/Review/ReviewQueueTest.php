@@ -291,6 +291,31 @@ class ReviewQueueTest extends TestCase
         $this->assertSame([], $this->affectedGoalIds($framework));
     }
 
+    public function test_match_folded_into_a_hidden_catalog_target_still_offers_the_preview(): void
+    {
+        $outcome = 'Build a Laravel API that lists tasks';
+        $php = Skill::query()->where('name', 'PHP')->sole();
+        $this->actingAsLearner();
+        $this->post(route('goals.store-skills'), ['target_skill_ids' => [$php->id]]);
+        $goal = $this->learner->goals()->sole();
+        $this->put(route('goals.outcome.update', $goal), ['outcome' => $outcome]);
+        $this->post(route('proposals.store'), ['name' => 'PHP language', 'intent' => 'target', 'goal_id' => $goal->id]);
+        $proposal = SkillProposal::query()->sole();
+        $this->post(route('path.build', $goal))->assertRedirect(route('path.show', $goal));
+        $pending = $goal->paths()->sole()->steps()->where('skill_label', 'PHP language')->sole();
+
+        $this->post(route('review.match', $proposal), [...$this->shownForm($proposal), 'skill_id' => $php->id])
+            ->assertSessionHasNoErrors();
+
+        $link = route('revision.preview', ['goal' => $goal, 'source' => 'review']);
+        $this->get(route('proposals.index'))->assertOk()->assertSee(e($link), false);
+        $preview = (string) $this->get($link)->assertOk()->getContent();
+        $this->assertSame(1, preg_match('/name="preview" value="([^"]+)"/', $preview, $shown), 'The preview has an apply form.');
+        $this->post(route('revision.apply', $goal), ['preview' => $shown[1], 'source' => 'review'])
+            ->assertRedirect(route('path.show', $goal));
+        $this->assertNull($pending->fresh(), 'The preview removed the merged pending exercise.');
+    }
+
     public function test_form_partial_reads_the_documented_goal_id_argument(): void
     {
         $html = view('proposals._form', ['intent' => SkillIntent::Target, 'goal_id' => 42])->render();
