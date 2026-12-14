@@ -176,11 +176,20 @@ final class ProposalService
             throw new InvalidArgumentException('Skill name cannot be empty.');
         }
 
+        $catalogSkill = $this->matcher->findByName($cleanName);
+        if ($catalogSkill !== null) {
+            throw new DomainException("'{$catalogSkill->name}' is already in the catalog.");
+        }
+
         $p->getConnection()->transaction(function () use ($p, $cleanName): void {
             $proposal = SkillProposal::query()->findOrFail($p->id);
             $status = self::proposalStatus($proposal->status);
             if (! in_array($status, [ProposalStatus::Pending, ProposalStatus::Declined], true)) {
                 throw new DomainException('Approved or matched proposals cannot be renamed.');
+            }
+
+            if ($this->hasOtherOpenProposalWithName($proposal, $cleanName)) {
+                throw new DomainException("An open proposal named '{$cleanName}' already exists.");
             }
 
             $oldName = $proposal->proposed_name;
@@ -261,31 +270,39 @@ final class ProposalService
 
     private function ensureProposalRequirement(Goal $goal, SkillProposal $proposal): void
     {
+        if ($goal->requirements()->where('skill_proposal_id', $proposal->id)->exists()) {
+            return;
+        }
+
         $capability = $this->library->customFor($proposal->proposed_name, $goal->agreed_outcome ?? '');
 
-        $existing = $goal->requirements()
-            ->where(static function ($query) use ($proposal, $capability): void {
-                $query->where('skill_proposal_id', $proposal->id)
-                    ->orWhere('capability_key', $capability->key);
-            })
+        $existingByKey = $goal->requirements()
+            ->with('proposal')
+            ->where('capability_key', $capability->key)
             ->orderBy('id')
             ->first();
 
-        if ($existing !== null) {
-            if ($existing->skill_id === null && $existing->skill_proposal_id !== $proposal->id) {
-                $existing->skill_proposal_id = $proposal->id;
-                $existing->custom_skill_name = $proposal->proposed_name;
-                $existing->save();
-            }
+        if (
+            $existingByKey !== null
+            && $existingByKey->skill_id === null
+            && ($existingByKey->skill_proposal_id === null || $existingByKey->proposal === null)
+        ) {
+            $existingByKey->skill_proposal_id = $proposal->id;
+            $existingByKey->custom_skill_name = $proposal->proposed_name;
+            $existingByKey->save();
 
             return;
         }
+
+        $capabilityKey = $existingByKey === null
+            ? $capability->key
+            : $this->uniqueCapabilityKey($goal, $capability->key);
 
         $goal->requirements()->create([
             'skill_id' => null,
             'skill_proposal_id' => $proposal->id,
             'custom_skill_name' => $proposal->proposed_name,
-            'capability_key' => $capability->key,
+            'capability_key' => $capabilityKey,
             'source' => RequirementSource::Target,
             'required_level' => $capability->requiredLevel,
             'reason' => $capability->reason,
@@ -295,6 +312,26 @@ final class ProposalService
             'clarification_answer' => null,
             'is_essential' => $capability->essential,
         ]);
+    }
+
+    private function uniqueCapabilityKey(Goal $goal, string $baseKey): string
+    {
+        /** @var array<string, true> $taken */
+        $taken = [];
+        foreach ($goal->requirements()->pluck('capability_key') as $key) {
+            $taken[(string) $key] = true;
+        }
+
+        if (! isset($taken[$baseKey])) {
+            return $baseKey;
+        }
+
+        $suffix = 2;
+        while (isset($taken[$baseKey.'-'.$suffix])) {
+            $suffix++;
+        }
+
+        return $baseKey.'-'.$suffix;
     }
 
     private function relink(SkillProposal $proposal, Skill $skill): void
@@ -314,44 +351,33 @@ final class ProposalService
             ->first();
 
         $customRows = $this->findCustomLearnerSkills($proposal->learner_id, $intent, $proposal->proposed_name);
+        $keepCustomRows = $this->hasOtherOpenProposalWithName($proposal, $proposal->proposed_name);
 
         if ($existingCatalog !== null) {
-            if ($intent === SkillIntent::Known) {
-                $bestLevel = self::skillLevel($existingCatalog->level);
-                $evidence = $existingCatalog->evidence_note;
-
-                foreach ($customRows as $customRow) {
-                    $candidateLevel = self::skillLevel($customRow->level);
-                    if ($candidateLevel->rank() > $bestLevel->rank()) {
-                        $bestLevel = $candidateLevel;
-                    }
-
-                    if (trim((string) $evidence) === '' && trim((string) $customRow->evidence_note) !== '') {
-                        $evidence = $customRow->evidence_note;
-                    }
-                }
-
-                $existingCatalog->fill([
-                    'level' => $bestLevel,
-                    'evidence_note' => $evidence,
-                ]);
+            if ($intent === SkillIntent::Known && $customRows !== []) {
+                $merged = $this->mergeKnownMetadata([$existingCatalog, ...$customRows]);
+                $existingCatalog->fill($merged);
                 $existingCatalog->save();
             }
 
-            foreach ($customRows as $customRow) {
-                $customRow->delete();
+            if (! $keepCustomRows) {
+                foreach ($customRows as $customRow) {
+                    $customRow->delete();
+                }
             }
 
             return;
         }
 
-        if ($customRows !== []) {
+        if (! $keepCustomRows && $customRows !== []) {
             $primary = array_shift($customRows);
             $attributes = [
                 'skill_id' => $skill->id,
                 'custom_name' => null,
             ];
-            if ($intent === SkillIntent::Target) {
+            if ($intent === SkillIntent::Known) {
+                $attributes = [...$attributes, ...$this->mergeKnownMetadata([$primary, ...$customRows])];
+            } else {
                 $attributes['level'] = SkillLevel::Unknown;
             }
             $primary->fill($attributes);
@@ -364,14 +390,44 @@ final class ProposalService
             return;
         }
 
+        $metadata = $intent === SkillIntent::Known && $customRows !== []
+            ? $this->mergeKnownMetadata($customRows)
+            : ['level' => SkillLevel::Unknown, 'evidence_note' => null];
+
         LearnerSkill::query()->create([
             'learner_id' => $proposal->learner_id,
             'skill_id' => $skill->id,
             'custom_name' => null,
-            'level' => SkillLevel::Unknown,
+            'level' => $metadata['level'],
             'intent' => $intent,
-            'evidence_note' => null,
+            'evidence_note' => $metadata['evidence_note'],
         ]);
+    }
+
+    /**
+     * @param  non-empty-list<LearnerSkill>  $rows
+     * @return array{level: SkillLevel, evidence_note: ?string}
+     */
+    private function mergeKnownMetadata(array $rows): array
+    {
+        $bestLevel = SkillLevel::Unknown;
+        $evidence = null;
+
+        foreach ($rows as $row) {
+            $candidateLevel = self::skillLevel($row->level);
+            if ($candidateLevel->rank() > $bestLevel->rank()) {
+                $bestLevel = $candidateLevel;
+            }
+
+            if (trim((string) $evidence) === '' && trim((string) $row->evidence_note) !== '') {
+                $evidence = $row->evidence_note;
+            }
+        }
+
+        return [
+            'level' => $bestLevel,
+            'evidence_note' => $evidence,
+        ];
     }
 
     private function relinkRequirements(SkillProposal $proposal, Skill $skill): void
@@ -412,6 +468,17 @@ final class ProposalService
 
                     $existing->delete();
                 } else {
+                    if (
+                        self::gapStatus($existing->gap_status) === GapStatus::Excluded
+                        && self::gapStatus($requirement->gap_status) !== GapStatus::Excluded
+                    ) {
+                        $existing->fill([
+                            'gap_status' => self::gapStatus($requirement->gap_status),
+                            'skip_reason' => $requirement->skip_reason,
+                        ]);
+                        $existing->save();
+                    }
+
                     LearningStep::query()
                         ->where('goal_requirement_id', $requirement->id)
                         ->update([
@@ -501,5 +568,10 @@ final class ProposalService
     private static function skillLevel(mixed $value): SkillLevel
     {
         return $value instanceof SkillLevel ? $value : SkillLevel::from((string) $value);
+    }
+
+    private static function gapStatus(mixed $value): GapStatus
+    {
+        return $value instanceof GapStatus ? $value : GapStatus::from((string) $value);
     }
 }

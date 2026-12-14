@@ -520,6 +520,194 @@ class ProposalServiceTest extends TestCase
         ]);
     }
 
+    public function test_rename_then_repropose_old_name_keeps_renamed_requirement_and_completed_step(): void
+    {
+        $learner = Learner::factory()->create();
+        $goal = Goal::factory()->create([
+            'learner_id' => $learner->id,
+            'raw_input' => 'Build interactive widgets with Foo',
+            'agreed_outcome' => 'Build interactive widgets with Foo',
+            'goal_type' => GoalType::Project,
+            'status' => GoalStatus::Active,
+        ]);
+
+        $first = $this->service()->propose($learner, 'Foo', SkillIntent::Target, $goal);
+        $this->assertInstanceOf(SkillProposal::class, $first);
+        $firstReq = GoalRequirement::query()->where('skill_proposal_id', $first->id)->firstOrFail();
+        $this->assertSame('custom:foo', $firstReq->capability_key);
+
+        $gap = app(GapService::class)->recalculate($goal);
+        $path = app(PathGenerationService::class)->generate($goal, $gap);
+        $step = $path->steps()->where('outcome_key', 'custom:foo')->firstOrFail();
+        app(ProgressService::class)->complete($step);
+        $this->assertSame(StepStatus::Completed, $step->refresh()->status);
+
+        $this->service()->rename($first, 'Bar');
+
+        $second = $this->service()->propose($learner, 'Foo', SkillIntent::Target, $goal);
+        $this->assertInstanceOf(SkillProposal::class, $second);
+        $this->assertNotSame($first->id, $second->id);
+
+        $firstReq->refresh();
+        $this->assertSame($first->id, $firstReq->skill_proposal_id);
+        $this->assertSame('Bar', $firstReq->custom_skill_name);
+        $this->assertSame('custom:foo', $firstReq->capability_key);
+
+        $secondReq = GoalRequirement::query()->where('skill_proposal_id', $second->id)->firstOrFail();
+        $this->assertNotSame($firstReq->id, $secondReq->id);
+        $this->assertSame('Foo', $secondReq->custom_skill_name);
+        $this->assertSame('custom:foo-2', $secondReq->capability_key);
+
+        $step->refresh();
+        $this->assertSame($firstReq->id, $step->goal_requirement_id);
+        $this->assertSame('Bar', $step->skill_label);
+        $this->assertSame('custom:foo', $step->outcome_key);
+        $this->assertSame(StepStatus::Completed, $step->status);
+
+        $recalculated = app(GapService::class)->recalculate($goal);
+        $this->assertNotNull($recalculated->byKey('custom:foo'));
+        $this->assertNotNull($recalculated->byKey('custom:foo-2'));
+        $this->assertSame('Bar', $recalculated->byKey('custom:foo')?->skillLabel);
+        $this->assertSame('Foo', $recalculated->byKey('custom:foo-2')?->skillLabel);
+    }
+
+    public function test_approve_with_shared_declined_proposal_keeps_declined_custom_skill(): void
+    {
+        $learner = Learner::factory()->create();
+
+        $declined = $this->service()->propose($learner, 'Foo', SkillIntent::Target);
+        $this->assertInstanceOf(SkillProposal::class, $declined);
+        $this->service()->decline($declined, 'Not ready yet');
+
+        $pending = $this->service()->propose($learner, 'Foo', SkillIntent::Target);
+        $this->assertInstanceOf(SkillProposal::class, $pending);
+        $this->assertNotSame($declined->id, $pending->id);
+
+        $skill = $this->service()->approve($pending);
+
+        $this->assertDatabaseHas('learner_skills', [
+            'learner_id' => $learner->id,
+            'skill_id' => $skill->id,
+            'custom_name' => null,
+            'intent' => SkillIntent::Target->value,
+            'level' => SkillLevel::Unknown->value,
+        ]);
+
+        // The declined proposal's private custom item remains in place for rename/remove.
+        $this->assertDatabaseHas('learner_skills', [
+            'learner_id' => $learner->id,
+            'skill_id' => null,
+            'custom_name' => 'Foo',
+            'intent' => SkillIntent::Target->value,
+        ]);
+
+        $this->service()->rename($declined, 'FooPrivate');
+        $this->assertDatabaseHas('learner_skills', [
+            'learner_id' => $learner->id,
+            'skill_id' => null,
+            'custom_name' => 'FooPrivate',
+            'intent' => SkillIntent::Target->value,
+        ]);
+    }
+
+    public function test_rename_rejects_catalog_name_and_duplicate_open_proposal_name(): void
+    {
+        $learner = Learner::factory()->create();
+
+        $first = $this->service()->propose($learner, 'OldTool', SkillIntent::Target);
+        $second = $this->service()->propose($learner, 'OtherTool', SkillIntent::Target);
+        $this->assertInstanceOf(SkillProposal::class, $first);
+        $this->assertInstanceOf(SkillProposal::class, $second);
+        $this->service()->decline($first, 'Too broad');
+
+        try {
+            $this->service()->rename($first, 'laravel');
+            $this->fail('Expected DomainException when renaming to an existing catalog skill.');
+        } catch (DomainException) {
+            // expected
+        }
+
+        try {
+            $this->service()->rename($first, 'othertool');
+            $this->fail('Expected DomainException when renaming to another open proposal name.');
+        } catch (DomainException) {
+            // expected
+        }
+
+        $this->assertSame('OldTool', $first->refresh()->proposed_name);
+    }
+
+    public function test_known_approval_merges_level_and_evidence_across_duplicate_custom_rows(): void
+    {
+        $learner = Learner::factory()->create();
+        $proposal = $this->service()->propose($learner, 'Zig', SkillIntent::Known);
+        $this->assertInstanceOf(SkillProposal::class, $proposal);
+
+        // Simulate a duplicate custom row with a higher level and evidence note (e.g. from CV import).
+        LearnerSkill::query()->create([
+            'learner_id' => $learner->id,
+            'skill_id' => null,
+            'custom_name' => 'Zig',
+            'level' => SkillLevel::WorkIndependently,
+            'intent' => SkillIntent::Known,
+            'evidence_note' => 'Built a parser in Zig',
+        ]);
+
+        $skill = $this->service()->approve($proposal);
+
+        $rows = LearnerSkill::query()
+            ->where('learner_id', $learner->id)
+            ->where('intent', SkillIntent::Known->value)
+            ->get();
+
+        $this->assertCount(1, $rows);
+        $this->assertSame($skill->id, $rows->first()->skill_id);
+        $this->assertNull($rows->first()->custom_name);
+        $this->assertSame(SkillLevel::WorkIndependently, $rows->first()->level);
+        $this->assertSame('Built a parser in Zig', $rows->first()->evidence_note);
+    }
+
+    public function test_match_into_excluded_target_requirement_restores_active_status(): void
+    {
+        $learner = Learner::factory()->create();
+        $laravel = Skill::query()->findOrFail(4);
+        $goal = Goal::factory()->create([
+            'learner_id' => $learner->id,
+            'raw_input' => 'Build a small dashboard with Laravel',
+            'agreed_outcome' => 'Build a small dashboard with Laravel',
+            'goal_type' => GoalType::Project,
+            'status' => GoalStatus::Draft,
+        ]);
+
+        $laravelCapability = app(CapabilityLibrary::class)->genericFor($laravel->name);
+        $excludedReq = GoalRequirement::query()->create([
+            'goal_id' => $goal->id,
+            'skill_id' => $laravel->id,
+            'skill_proposal_id' => null,
+            'custom_skill_name' => null,
+            'capability_key' => $laravelCapability->key,
+            'source' => RequirementSource::Target,
+            'required_level' => $laravelCapability->requiredLevel,
+            'reason' => $laravelCapability->reason,
+            'gap_status' => GapStatus::Excluded,
+            'is_essential' => $laravelCapability->essential,
+        ]);
+
+        $proposal = $this->service()->propose($learner, 'Laravel framework', SkillIntent::Target, $goal);
+        $this->assertInstanceOf(SkillProposal::class, $proposal);
+
+        $this->service()->match($proposal, $laravel);
+
+        $requirements = GoalRequirement::query()
+            ->where('goal_id', $goal->id)
+            ->where('skill_id', $laravel->id)
+            ->get();
+
+        $this->assertCount(1, $requirements);
+        $this->assertSame($excludedReq->id, $requirements->first()->id);
+        $this->assertSame(GapStatus::NeedsPractice, $requirements->first()->gap_status);
+    }
+
     private function service(): ProposalService
     {
         return app(ProposalService::class);
