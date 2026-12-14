@@ -8,14 +8,14 @@
 
     @if ($focus->parts > 1)
         <x-card title="Today's focus">
-            <div class="form-inline">
+            <div class="form-inline num">
                 <strong>{{ "Today's {$focus->minutes}-minute focus: part {$focus->part} of {$focus->parts}" }}</strong>
                 <x-badge tone="info">{{ $focus->minutes }} of {{ $nextStep->estimated_minutes }} minutes</x-badge>
             </div>
             <p class="muted">
                 Work for {{ $focus->minutes }} minutes on <strong>{{ $nextStep->title }}</strong>. A part is a focus slice within the same step and does not mark the step complete on its own.
             </p>
-            <dl class="step-details">
+            <dl class="step-details callout">
                 <div>
                     <dt>Agreed outcome</dt>
                     <dd>{{ $outcomeText }}</dd>

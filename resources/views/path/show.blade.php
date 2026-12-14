@@ -7,27 +7,48 @@
 
 @push('styles')
 <style>
-    .path-header {
-        display: flex;
-        flex-wrap: wrap;
-        justify-content: space-between;
-        align-items: flex-start;
-        gap: 0.75rem 1rem;
-    }
-
-    .path-meta {
+    .path-meta,
+    .step-header,
+    .step-summary {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
         gap: 0.5rem 1.25rem;
     }
 
-    .step-header {
-        display: flex;
-        flex-wrap: wrap;
+    .step-header,
+    .step-summary {
         justify-content: space-between;
-        align-items: baseline;
         gap: 0.5rem 1rem;
+    }
+
+    /* A private skill name can be 100 characters without a space. */
+    .step {
+        overflow-wrap: anywhere;
+    }
+
+    .step .badge {
+        max-width: 100%;
+        white-space: normal;
+        border-radius: var(--radius-md);
+    }
+
+    summary {
+        cursor: pointer;
+        font-weight: 600;
+    }
+
+    /* Beside the disclosure marker, not on the line below it. */
+    .step-summary {
+        display: inline-flex;
+        width: calc(100% - 1.5rem);
+        vertical-align: top;
+        font-weight: 400;
+    }
+
+    h4 {
+        margin: 0 0 0.25rem;
+        font-size: 0.95rem;
     }
 
     .step-details {
@@ -38,7 +59,7 @@
 
     .step-details dt {
         font-weight: 600;
-        color: var(--color-muted);
+        color: var(--ink-secondary);
         font-size: 0.875rem;
     }
 
@@ -46,10 +67,27 @@
         margin: 0;
     }
 
-    .step-list {
-        list-style: none;
-        padding: 0;
-        margin: 0;
+    .micro-steps li + li {
+        margin-top: 0.4rem;
+    }
+
+    /* The checklist the script adds; without JavaScript the list stays plain. */
+    .micro-steps .check {
+        display: inline-grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        gap: 0.5rem;
+        align-items: start;
+        width: 100%;
+        vertical-align: top;
+    }
+
+    .micro-steps input {
+        margin: 0.25rem 0 0;
+    }
+
+    .micro-steps input:checked + label {
+        color: var(--ink-secondary);
+        text-decoration: line-through;
     }
 
     .path-layout {
@@ -79,7 +117,7 @@
         }
     @endphp
 
-    <div class="path-header">
+    <div class="page-header hero">
         <div class="stack">
             <h1>Learning path</h1>
             <p><strong>{{ $outcomeText }}</strong></p>
@@ -163,7 +201,7 @@
             @endif
         @else
             <x-card title="Progress">
-                <div class="path-meta">
+                <div class="path-meta num">
                     @if (! $isBasicFallback && $modeLabel !== null)
                         <x-badge tone="info">{{ $modeLabel }}</x-badge>
                     @endif
@@ -177,9 +215,25 @@
                     </span>
                 </div>
 
-                <div class="progress" role="progressbar" aria-valuenow="{{ $progressPercent }}" aria-valuemin="0" aria-valuemax="100" aria-label="Learning path progress">
-                    <div class="progress-bar" style="width: {{ $progressPercent }}%"></div>
-                </div>
+                {{--
+                    The counts behind ProgressService::progressPercent, as on the dashboard: required
+                    steps, where a skipped one is resolved too. With only optional steps, all of them
+                    count, by completion until the path is finished.
+                --}}
+                @php
+                    $requiredSteps = $steps->reject(fn (\App\Models\LearningStep $step): bool => (bool) $step->is_optional);
+                    $barTotal = $requiredSteps->isNotEmpty() ? $requiredSteps->count() : $steps->count();
+                    $barDone = match (true) {
+                        $summary->isComplete => $barTotal,
+                        $requiredSteps->isNotEmpty() => $requiredSteps->where('status', '!==', \App\Enums\StepStatus::Pending)->count(),
+                        default => count($summary->completedStepIds),
+                    };
+                @endphp
+                <x-progress-bar
+                    :completed="$barDone"
+                    :total="$barTotal"
+                    :remaining-minutes="$summary->remainingMinutes"
+                />
             </x-card>
 
             @if ($summary->isComplete)
@@ -216,6 +270,10 @@
                     ])
                 @endif
 
+                @php
+                    $instructions = $nextStep->instructionList();
+                @endphp
+
                 <x-card title="Next exercise" id="next-exercise">
                     <article class="step step-next stack">
                         <div class="step-header">
@@ -225,26 +283,38 @@
                                 @if ($nextStep->is_optional)
                                     <x-badge tone="muted">Optional</x-badge>
                                 @endif
-                                <span class="muted">{{ $nextStep->estimated_minutes }} minutes</span>
+                                <span class="muted num">{{ $nextStep->estimated_minutes }} minutes</span>
                             </div>
                         </div>
 
-                        <dl class="step-details">
-                            <div>
-                                <dt>Exercise</dt>
-                                <dd>{{ $nextStep->exercise }}</dd>
-                            </div>
-                            <div>
-                                <dt>Why now</dt>
-                                <dd>{{ $nextStep->rationale }}</dd>
-                            </div>
-                            <div>
-                                <dt>Completion criterion</dt>
-                                <dd>{{ $nextStep->completion_criterion }}</dd>
-                            </div>
-                        </dl>
+                        <div>
+                            <h4>Exercise</h4>
+                            <p data-step-mission>{{ $nextStep->exercise }}</p>
+                        </div>
 
-                        <form method="POST" action="{{ route('steps.complete', $nextStep) }}" class="stack">
+                        @if ($instructions !== [])
+                            <ol
+                                class="micro-steps"
+                                data-step-instructions
+                                data-checklist-key="{{ $goal->learner_id }}:{{ $path->id }}:{{ $nextStep->id }}:{{ $nextStep->instructionsDigest() }}"
+                            >
+                                @foreach ($instructions as $instruction)
+                                    <li>{{ $instruction }}</li>
+                                @endforeach
+                            </ol>
+                        @endif
+
+                        <div>
+                            <h4>Why now</h4>
+                            <p data-step-rationale>{{ $nextStep->rationale }}</p>
+                        </div>
+
+                        <div class="callout callout-success" data-step-criterion>
+                            <h4>Done when</h4>
+                            <p><span class="muted">Completion criterion:</span> {{ $nextStep->completion_criterion }}</p>
+                        </div>
+
+                        <form method="POST" action="{{ route('steps.complete', $nextStep) }}" class="stack" data-step-complete-form>
                             @csrf
                             <p class="muted">Check the criterion first: {{ $nextStep->completion_criterion }}</p>
                             <div>
@@ -253,6 +323,68 @@
                         </form>
                     </article>
                 </x-card>
+
+                @if ($instructions !== [])
+                    <script>
+                        (function () {
+                            var list = document.querySelector('ol[data-checklist-key]');
+                            if (!list) {
+                                return;
+                            }
+
+                            var key = 'bs-checklist:' + list.getAttribute('data-checklist-key');
+                            var items = Array.prototype.slice.call(list.children);
+                            var boxes = [];
+                            var checked = [];
+
+                            // Storage may be blocked or hold anything; then the list starts empty.
+                            try {
+                                var stored = JSON.parse(window.localStorage.getItem(key));
+                                var valid = Array.isArray(stored) && stored.every(function (index) {
+                                    return Number.isInteger(index) && index >= 0 && index < items.length;
+                                });
+                                checked = valid ? stored : [];
+                            } catch (error) {
+                                checked = [];
+                            }
+
+                            function save() {
+                                var indices = [];
+                                boxes.forEach(function (box, index) {
+                                    if (box.checked) {
+                                        indices.push(index);
+                                    }
+                                });
+
+                                try {
+                                    window.localStorage.setItem(key, JSON.stringify(indices));
+                                } catch (error) {
+                                    // The ticks then last only as long as the page.
+                                }
+                            }
+
+                            items.forEach(function (item, index) {
+                                var row = document.createElement('span');
+                                var box = document.createElement('input');
+                                var label = document.createElement('label');
+
+                                row.className = 'check';
+                                box.type = 'checkbox';
+                                box.id = 'micro-step-' + index;
+                                box.checked = checked.indexOf(index) !== -1;
+                                box.addEventListener('change', save);
+                                label.htmlFor = box.id;
+                                label.textContent = item.textContent.trim();
+
+                                row.appendChild(box);
+                                row.appendChild(label);
+                                item.textContent = '';
+                                item.appendChild(row);
+                                boxes.push(box);
+                            });
+                        })();
+                    </script>
+                @endif
             @endif
 
             @if ($carriedItems !== [])
@@ -269,65 +401,106 @@
             @endif
 
             <x-card title="All exercises">
-                <ol class="step-list stack">
+                <ol class="stepper">
                     @foreach ($steps as $step)
                         @php
                             $isCompleted = $step->status === \App\Enums\StepStatus::Completed;
                             $isSkipped = $step->status === \App\Enums\StepStatus::Skipped;
                             $isNext = $summary->nextStepId === $step->id;
                             $stepClasses = trim('step stack '.($isCompleted ? 'step-completed' : ($isNext ? 'step-next' : '')));
+                            // Completed and upcoming steps stay compact. Optional ones open once only they are left.
+                            $isCollapsible = ! $isNext;
+                            $isOpen = ! $isCompleted && $step->is_optional && $summary->isComplete;
                         @endphp
-                        <li>
+                        <li @class(['stepper-item', 'is-done' => $isCompleted, 'is-active' => $isNext])>
                             <article class="{{ $stepClasses }}" id="step-{{ $step->id }}">
-                                <div class="step-header">
-                                    <h3>{{ $loop->iteration }}. {{ $step->title }}</h3>
-                                    <div class="form-inline">
-                                        <x-badge tone="info">{{ $step->skill_label }}</x-badge>
-                                        @if ($step->is_optional)
-                                            <x-badge tone="muted">Optional</x-badge>
-                                        @endif
-                                        @if ($isCompleted)
-                                            <x-badge tone="success">Completed</x-badge>
-                                        @elseif ($isNext)
-                                            <x-badge tone="info">Up next</x-badge>
-                                        @elseif ($isSkipped)
-                                            <x-badge tone="muted">Skipped</x-badge>
-                                        @else
-                                            <x-badge tone="muted">Pending</x-badge>
-                                        @endif
-                                        <span class="muted">{{ $step->estimated_minutes }} minutes</span>
+                                @if ($isCompleted)
+                                    <details>
+                                        <summary>
+                                            <span class="step-summary">
+                                                <strong>{{ $loop->iteration }}. {{ $step->title }}</strong>
+                                                <span class="form-inline">
+                                                    <x-badge tone="info">{{ $step->skill_label }}</x-badge>
+                                                    @if ($step->is_optional)
+                                                        <x-badge tone="muted">Optional</x-badge>
+                                                    @endif
+                                                    <x-badge tone="success">Completed</x-badge>
+                                                    <span class="muted num">{{ $step->estimated_minutes }} minutes</span>
+                                                </span>
+                                            </span>
+                                        </summary>
+                                @else
+                                    <div class="step-header">
+                                        <h3>{{ $loop->iteration }}. {{ $step->title }}</h3>
+                                        <div class="form-inline">
+                                            <x-badge tone="info">{{ $step->skill_label }}</x-badge>
+                                            @if ($step->is_optional)
+                                                <x-badge tone="muted">Optional</x-badge>
+                                            @endif
+                                            @if ($isNext)
+                                                <x-badge tone="info">Up next</x-badge>
+                                            @elseif ($isSkipped)
+                                                <x-badge tone="muted">Skipped</x-badge>
+                                            @else
+                                                <x-badge tone="muted">Pending</x-badge>
+                                            @endif
+                                            <span class="muted num">{{ $step->estimated_minutes }} minutes</span>
+                                        </div>
                                     </div>
+                                    @if ($isCollapsible)
+                                        <details @if ($isOpen) open @endif>
+                                            <summary>Exercise details</summary>
+                                    @endif
+                                @endif
+
+                                <div class="stack">
+                                    <dl class="step-details">
+                                        <div>
+                                            <dt>Exercise</dt>
+                                            <dd>{{ $step->exercise }}</dd>
+                                        </div>
+                                        {{-- The next step's instructions are in the spotlight above. --}}
+                                        @if (! $isNext && $step->instructionList() !== [])
+                                            <div>
+                                                <dt>Steps</dt>
+                                                <dd>
+                                                    <ol class="micro-steps">
+                                                        @foreach ($step->instructionList() as $instruction)
+                                                            <li>{{ $instruction }}</li>
+                                                        @endforeach
+                                                    </ol>
+                                                </dd>
+                                            </div>
+                                        @endif
+                                        <div>
+                                            <dt>Why now</dt>
+                                            <dd>{{ $step->rationale }}</dd>
+                                        </div>
+                                        <div>
+                                            <dt>Completion criterion</dt>
+                                            <dd>{{ $step->completion_criterion }}</dd>
+                                        </div>
+                                    </dl>
+
+                                    @if ($isCompleted)
+                                        <p class="muted">
+                                            Completed{{ $step->completed_at ? ' on '.$step->completed_at->toFormattedDateString() : '' }}.
+                                        </p>
+                                    @elseif ($isNext)
+                                        <p><a class="btn-link" href="#next-exercise">Work on this in Next exercise above</a></p>
+                                    @elseif (! $isSkipped)
+                                        <form method="POST" action="{{ route('steps.complete', $step) }}" class="stack">
+                                            @csrf
+                                            <p class="muted">Check the criterion first: {{ $step->completion_criterion }}</p>
+                                            <div>
+                                                <button type="submit" class="btn btn-secondary">Mark complete</button>
+                                            </div>
+                                        </form>
+                                    @endif
                                 </div>
 
-                                <dl class="step-details">
-                                    <div>
-                                        <dt>Exercise</dt>
-                                        <dd>{{ $step->exercise }}</dd>
-                                    </div>
-                                    <div>
-                                        <dt>Why now</dt>
-                                        <dd>{{ $step->rationale }}</dd>
-                                    </div>
-                                    <div>
-                                        <dt>Completion criterion</dt>
-                                        <dd>{{ $step->completion_criterion }}</dd>
-                                    </div>
-                                </dl>
-
-                                @if ($isCompleted)
-                                    <p class="muted">
-                                        Completed{{ $step->completed_at ? ' on '.$step->completed_at->toFormattedDateString() : '' }}.
-                                    </p>
-                                @elseif ($isNext)
-                                    <p><a class="btn-link" href="#next-exercise">Work on this in Next exercise above</a></p>
-                                @elseif (! $isSkipped)
-                                    <form method="POST" action="{{ route('steps.complete', $step) }}" class="stack">
-                                        @csrf
-                                        <p class="muted">Check the criterion first: {{ $step->completion_criterion }}</p>
-                                        <div>
-                                            <button type="submit" class="btn btn-secondary">Mark complete</button>
-                                        </div>
-                                    </form>
+                                @if ($isCollapsible)
+                                    </details>
                                 @endif
                             </article>
                         </li>
