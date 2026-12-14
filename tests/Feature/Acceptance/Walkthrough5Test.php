@@ -74,8 +74,8 @@ final class Walkthrough5Test extends TestCase
 
         return [
             'title' => (string) $xpath->evaluate('normalize-space(.//h3)', $card),
-            'prompt' => (string) $xpath->evaluate('string(.//dt[.="Exercise"]/following-sibling::dd[1])', $card),
-            'reason' => (string) $xpath->evaluate('string(.//dt[.="Why now"]/following-sibling::dd[1])', $card),
+            'prompt' => (string) $xpath->evaluate('normalize-space(.//*[@data-step-mission])', $card),
+            'reason' => (string) $xpath->evaluate('normalize-space(.//*[@data-step-rationale])', $card),
         ];
     }
 }
