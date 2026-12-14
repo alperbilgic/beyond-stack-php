@@ -1,0 +1,83 @@
+# fleet settings for beyond-stack-php.
+
+[project]
+name = "beyond-stack-php"
+integration_branch = "fleet"
+main_branch = "main"
+# Relative to repo root -> resolves to ../beyond-stack-php-worktrees (no local home path in git).
+worktrees = "../beyond-stack-php-worktrees"
+data = "~/.fleet/beyond-stack-php"
+
+[plans]
+CAP = "docs/plans/cap.md"
+AGENT = "docs/plans/agent.md"
+BASE = "docs/plans/base.md"
+PROFILE = "docs/plans/profile.md"
+GOAL = "docs/plans/goal.md"
+GAP = "docs/plans/gap.md"
+ACCEPT = "docs/plans/accept.md"
+PATH = "docs/plans/path.md"
+REVIEW = "docs/plans/review.md"
+BUDGET = "docs/plans/budget.md"
+FINAL = "docs/plans/final.md"
+
+[pr]
+publish = "task"
+ci = false
+
+[orchestrator]
+merges = "auto"
+
+[checks]
+full = "(test -f vendor/autoload.php || composer install --no-interaction --no-progress) && (test -f .env || (cp .env.example .env && php artisan key:generate --ansi)) && (test -f database/database.sqlite || touch database/database.sqlite) && composer check"
+fast = "(test -f vendor/autoload.php || composer install --no-interaction --no-progress) && composer lint && composer analyse"
+lint = "(test -f vendor/autoload.php || composer install --no-interaction --no-progress) && composer lint"
+affected = "(test -f vendor/autoload.php || composer install --no-interaction --no-progress) && (test -f .env || (cp .env.example .env && php artisan key:generate --ansi)) && composer test"
+merge = "(test -f vendor/autoload.php || composer install --no-interaction --no-progress) && composer lint && composer analyse"
+prepare = "composer install --no-interaction --no-progress && (test -f .env || (cp .env.example .env && php artisan key:generate --ansi)) && (test -f database/database.sqlite || touch database/database.sqlite)"
+
+[slots]
+dirs = []  # no shared vendor: a symlinked vendor makes Laravel resolve the slot as its base path
+count = 6
+workers = 4
+trim = ["incremental"]
+cap_gb = 15
+estimate_gb = 1
+env = {}
+
+[rules]
+files = ["AGENTS.md", "CLAUDE.md", "docs/engineering-spec.md", "docs/plans/00-contracts.md", "docs/decisions.md"]
+decisions_file = "docs/decisions.md"
+
+[defaults]
+model = "sonnet"
+reviewer = "gpt"
+security_reviewer = "opus"
+orchestrator = "sonnet"
+fallback = "sonnet"
+
+[review]
+escalate = "opus"
+
+[agents]
+# fable and astra: consultation only (owner's standing rule), never a row's default.
+allowed = ["opus", "sonnet", "gpt", "agy-neon", "agy-argon", "fable", "astra"]
+
+[consult]
+top = ["codex", "claude"]
+model = { codex = "astra", claude = "fable" }
+
+[prompts]
+worker = """- End every commit message with a Decision: D<n> trailer matching docs/engineering-spec.md section 6.
+- Touch .worklog/README.md only when your task's Files block lists it (decision D9); keep it strictly under 200 lines.
+- Read docs/plans/00-contracts.md and docs/decisions.md before coding; use the shared names exactly. Commit trailers name only D1-D7.
+- Never squash, rebase, amend shared commits, or force-push. Resolve integration conflicts with git merge only.
+- Never commit .env, API keys, emails, or local filesystem paths.
+- Run composer check before DONE."""
+reviewer = """- Reject code that departs from docs/plans/00-contracts.md or docs/decisions.md.
+- Verify declare(strict_types=1), idiomatic PHP/Laravel structure, Decision: D<n> commit trailers, .worklog/README.md under 200 lines, and zero secrets or local paths."""
+
+# Claude agents start on the Rulerpad account that has a working subscription
+# (the default login is past due). Adds `--account` to `rulerpad start claude`.
+[harness.claude]
+account = "acct-2"
