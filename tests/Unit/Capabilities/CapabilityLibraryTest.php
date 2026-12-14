@@ -8,6 +8,7 @@ use App\Enums\ExerciseVariant;
 use App\Enums\SkillLevel;
 use App\Services\Capabilities\Capability;
 use App\Services\Capabilities\CapabilityLibrary;
+use App\Services\Path\PlannedStepValidator;
 use OutOfBoundsException;
 use PHPUnit\Framework\TestCase;
 
@@ -342,6 +343,7 @@ class CapabilityLibraryTest extends TestCase
                 $this->assertTrue(array_is_list($template->instructions), $where);
                 $this->assertGreaterThanOrEqual(3, count($template->instructions), $where);
                 $this->assertLessThanOrEqual(5, count($template->instructions), $where);
+                $this->assertTrue(PlannedStepValidator::instructionsAreValid($template->instructions), $where);
                 foreach ($template->instructions as $instruction) {
                     $this->assertIsString($instruction, $where);
                     $this->assertSame(trim($instruction), $instruction, $where);

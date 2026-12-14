@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Data\PlannedStep;
 use App\Enums\StepStatus;
 use Database\Factories\LearningStepFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -62,7 +63,8 @@ class LearningStep extends Model
     }
 
     /**
-     * The string entries of a list, trimmed, without blanks, in order.
+     * The string entries of a list, trimmed of any Unicode whitespace
+     * (PlannedStep::trimInstruction), without blanks, in order.
      * Anything that is not an array gives [].
      *
      * @return list<string>
@@ -75,8 +77,9 @@ class LearningStep extends Model
 
         $list = [];
         foreach ($instructions as $instruction) {
-            if (is_string($instruction) && trim($instruction) !== '') {
-                $list[] = trim($instruction);
+            $text = is_string($instruction) ? PlannedStep::trimInstruction($instruction) : '';
+            if ($text !== '') {
+                $list[] = $text;
             }
         }
 

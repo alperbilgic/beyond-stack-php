@@ -102,6 +102,16 @@ class LlmResponseValidatorTest extends TestCase
         $this->assertSame($five, $result->steps[0]->instructions);
     }
 
+    public function test_unicode_padding_around_instructions_is_trimmed(): void
+    {
+        $response = $this->path();
+        $response->steps[0]->instructions = ["\u{00A0}Do x\u{00A0}", "\u{3000}Do y ", "\tDo z\u{FEFF}"];
+
+        $result = (new LlmResponseValidator)->personalizedPath($response, $this->gap());
+
+        $this->assertSame(['Do x', 'Do y', 'Do z'], $result->steps[0]->instructions);
+    }
+
     public function test_path_step_without_instructions_throws_invalid_response(): void
     {
         $validator = new LlmResponseValidator;
@@ -134,6 +144,14 @@ class LlmResponseValidatorTest extends TestCase
             'numbered with dots' => [['1. Do x', '2. Do y', '3. Do z']],
             'numbered with parentheses' => [['1) Do x', '2) Do y', '3) Do z']],
             'bulleted' => [['- Do x', '* Do y', 'Do z']],
+            'numbered without a space' => [['1.Do x', 'Do y', 'Do z']],
+            'parenthesized number' => [['(1) Do x', 'Do y', 'Do z']],
+            'dashed without a space' => [['-Do x', 'Do y', 'Do z']],
+            'a bullet character' => [['• Do x', 'Do y', 'Do z']],
+            'a bullet character without a space' => [['Do x', '•Do y', 'Do z']],
+            'an en dash bullet' => [['Do x', 'Do y', '– Do z']],
+            'a non-breaking space only' => [["Do x", "\u{00A0}", 'Do z']],
+            'a non-breaking space before a number' => [["\u{00A0}1. Do x", 'Do y', 'Do z']],
         ];
     }
 

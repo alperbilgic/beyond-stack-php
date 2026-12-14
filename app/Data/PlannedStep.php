@@ -6,6 +6,9 @@ namespace App\Data;
 
 final readonly class PlannedStep
 {
+    /** Whitespace and invisible characters: \s, Unicode separators, zero-width characters and the BOM. */
+    private const BLANK = '[\s\p{Z}\x{200B}-\x{200D}\x{2060}\x{FEFF}]';
+
     public function __construct(
         public string $outcomeKey,
         public string $skillLabel,
@@ -56,6 +59,17 @@ final readonly class PlannedStep
             (bool) ($data['isOptional'] ?? false),
             self::instructionsFrom($data['instructions'] ?? []),
         );
+    }
+
+    /**
+     * An instruction without leading or trailing whitespace of any kind:
+     * Unicode spaces such as the non-breaking space, and the invisible
+     * zero-width characters and byte order mark. The one trim rule for the
+     * LLM response, the typed plan and the stored list. Invalid UTF-8 gives ''.
+     */
+    public static function trimInstruction(string $instruction): string
+    {
+        return preg_replace('/^'.self::BLANK.'+|'.self::BLANK.'+$/u', '', $instruction) ?? '';
     }
 
     /**

@@ -142,13 +142,14 @@ final class LlmResponseValidator
     }
 
     /**
-     * A JSON list of 3–5 nonblank, unnumbered strings, trimmed.
+     * A JSON list of 3–5 nonblank, unnumbered strings, each trimmed of any
+     * Unicode whitespace first (PlannedStep::trimInstruction).
      *
      * @return list<string>
      */
     private function instructions(mixed $value): array
     {
-        $instructions = array_map(fn (mixed $entry): string => trim($this->text($entry)), $this->list($value));
+        $instructions = array_map(fn (mixed $entry): string => PlannedStep::trimInstruction($this->text($entry)), $this->list($value));
         if (! PlannedStepValidator::instructionsAreValid($instructions)) {
             $this->invalid();
         }

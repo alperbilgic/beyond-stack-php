@@ -29,11 +29,20 @@ final class PlannedStepValidator
     /** Most instructions a newly generated step carries. */
     public const MAX_INSTRUCTIONS = 5;
 
-    /** An instruction that numbers or bullets itself ("1. ", "2) ", "- ", "* "); the list is ordered already. */
-    public const NUMBERED_INSTRUCTION = '/^\s*(\d+[.)]|[-*])\s/u';
+    /**
+     * An instruction that numbers or bullets itself, with or without a space
+     * after the marker: "1. ", "2)", "(3)", "-", "*", "+", "•" and other
+     * bullet glyphs, or a dash. The list is ordered already.
+     */
+    public const NUMBERED_INSTRUCTION = '/^[\s\p{Z}]*(\(?\d+[.):]|[-*+\x{2022}\x{2023}\x{2043}\x{2219}\x{25AA}\x{25AB}\x{25B8}\x{25BA}\x{25CB}\x{25CF}\x{25E6}\x{25A0}\x{25A1}\x{2013}\x{2014}\x{00B7}])/u';
 
     /**
-     * True for 3–5 trimmed, nonblank, unnumbered strings.
+     * True for 3–5 trimmed, nonblank, unnumbered strings. Trimmed means
+     * PlannedStep::trimInstruction() leaves the entry unchanged, so an entry
+     * of non-breaking spaces alone is blank.
+     *
+     * A marker check is a heuristic: it rejects entries that start with a
+     * number followed by ".", ")" or ":", or with a bullet or dash.
      *
      * @param  array<mixed>  $instructions
      */
@@ -48,7 +57,7 @@ final class PlannedStepValidator
         foreach ($instructions as $instruction) {
             if (! is_string($instruction)
                 || $instruction === ''
-                || trim($instruction) !== $instruction
+                || PlannedStep::trimInstruction($instruction) !== $instruction
                 || preg_match(self::NUMBERED_INSTRUCTION, $instruction) === 1) {
                 return false;
             }

@@ -34,7 +34,7 @@ class LearningStepInstructionsTest extends TestCase
 
         $v1 = LearningStep::factory()->create(['title' => 'A V1 step']);
 
-        $this->artisan('migrate')->assertSuccessful();
+        $this->migrateInstructions();
 
         $this->assertTrue(Schema::hasColumn('learning_steps', 'instructions'));
         $this->assertNull(DB::table('learning_steps')->where('id', $v1->id)->value('instructions'));
@@ -51,6 +51,13 @@ class LearningStepInstructionsTest extends TestCase
 
         $this->assertSame(['instructions'], array_values(array_diff($before, Schema::getColumnListing('learning_steps'))));
         $this->assertSame([], array_values(array_diff(Schema::getColumnListing('learning_steps'), $before)));
+        $this->assertSame(DB::table('migrations')->count(), count(array_diff(
+            DB::table('migrations')->pluck('migration')->all(),
+            [self::MIGRATION],
+        )), 'Every other migration stays applied.');
+
+        $this->migrateInstructions();
+        $this->assertSame($before, Schema::getColumnListing('learning_steps'));
     }
 
     public function test_instructions_are_stored_as_a_json_list(): void
@@ -72,6 +79,10 @@ class LearningStepInstructionsTest extends TestCase
             ['Do x', 'Do y'],
             (new LearningStep(['instructions' => ['  Do x ', '', 3, 'Do y']]))->instructionList(),
         );
+        $this->assertSame(
+            ['Do x', 'Do y'],
+            (new LearningStep(['instructions' => ["\u{00A0}Do x\u{2003}", "\u{00A0}", "\u{3000}\u{FEFF}", 'Do y']]))->instructionList(),
+        );
     }
 
     public function test_digest_changes_with_order_and_text(): void
@@ -90,11 +101,25 @@ class LearningStepInstructionsTest extends TestCase
         $this->assertSame($empty, $digest(null));
     }
 
+    /**
+     * Rolls back this migration alone, whatever migrations run after it.
+     */
     private function rollBackInstructions(): void
     {
-        $last = DB::table('migrations')->orderByDesc('id')->value('migration');
-        $this->assertSame(self::MIGRATION, $last, 'The instructions migration is the latest one.');
+        $this->assertTrue(DB::table('migrations')->where('migration', self::MIGRATION)->exists());
 
-        $this->artisan('migrate:rollback', ['--step' => 1])->assertSuccessful();
+        $this->artisan('migrate:rollback', ['--path' => self::path(), '--realpath' => true])->assertSuccessful();
+
+        $this->assertFalse(DB::table('migrations')->where('migration', self::MIGRATION)->exists());
+    }
+
+    private function migrateInstructions(): void
+    {
+        $this->artisan('migrate', ['--path' => self::path(), '--realpath' => true])->assertSuccessful();
+    }
+
+    private static function path(): string
+    {
+        return database_path('migrations/'.self::MIGRATION.'.php');
     }
 }

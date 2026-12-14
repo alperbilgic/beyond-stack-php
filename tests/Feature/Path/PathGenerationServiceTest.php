@@ -172,6 +172,10 @@ class PathGenerationServiceTest extends TestCase
             'six instructions' => [$with(['instructions' => ['Do a.', 'Do b.', 'Do c.', 'Do d.', 'Do e.', 'Do f.']])],
             'a blank instruction' => [$with(['instructions' => ['Do x.', '  ', 'Do z.']])],
             'numbered instructions' => [$with(['instructions' => ['1. Do x.', '2. Do y.', '3. Do z.']])],
+            'a numbered instruction without a space' => [$with(['instructions' => ['1.Do x.', 'Do y.', 'Do z.']])],
+            'a bulleted instruction' => [$with(['instructions' => ['Do x.', '•Do y.', 'Do z.']])],
+            'a non-breaking space as an instruction' => [$with(['instructions' => ['Do x.', "\u{00A0}", 'Do z.']])],
+            'a padded instruction' => [$with(['instructions' => ["\u{00A0}Do x.", 'Do y.', 'Do z.']])],
             'fallback mode from the LLM' => [fn (GapReport $gap): PersonalizedPathResult => new PersonalizedPathResult(
                 [self::step($gap, 'laravel:list-endpoint')],
                 PathGenerationMode::BasicFallback,
