@@ -21,7 +21,7 @@ use App\Models\LearningPath;
 use App\Services\Llm\LlmClientInterface;
 use App\Services\Llm\LlmUnavailableException;
 use Illuminate\Contracts\Database\ConcurrencyErrorDetector;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Database\Connection;
 use Throwable;
 
 /**
@@ -67,10 +67,11 @@ final class PathGenerationService
      *
      * Two overlapping requests can both read "no active path" in their
      * deferred SQLite transactions; the one that writes second then fails on
-     * the lock. That whole transaction is retried after a short back-off, so
-     * its next read sees the path the other request committed and returns
-     * it. Inside an outer transaction a retry cannot see that commit, so the
-     * error is left to the caller.
+     * the lock, while writing or while committing. That whole transaction is
+     * retried after a short back-off, so its next read sees the path the
+     * other request committed and returns it. Inside an outer transaction a
+     * retry cannot see that commit: the caller owns that transaction and its
+     * retries, so the error is left to it.
      */
     public function generate(Goal $g, GapReport $gap): LearningPath
     {
@@ -80,14 +81,39 @@ final class PathGenerationService
         }
 
         $candidate = $this->candidate($g, $gap);
+        $db = $g->getConnection();
+        $ownsTransaction = $db->transactionLevel() === 0;
 
         /** @var LearningPath */
         return retry(
-            self::PERSIST_ATTEMPTS,
-            fn (): LearningPath => DB::transaction(fn (): LearningPath => $this->persist($g, $candidate)),
+            $ownsTransaction ? self::PERSIST_ATTEMPTS : 1,
+            fn (): LearningPath => $this->persistInTransaction($db, $g, $candidate, $ownsTransaction),
             fn (int $attempt): int => self::BACKOFF_MS * $attempt,
-            fn (Throwable $e): bool => DB::transactionLevel() === 0 && $this->concurrency->causedByConcurrencyError($e),
+            fn (Throwable $e): bool => $this->concurrency->causedByConcurrencyError($e),
         );
+    }
+
+    /**
+     * A failed commit leaves Laravel's transaction level at zero but the
+     * SQLite transaction open (Laravel rolls it back only when it retries
+     * itself). Roll it back here, so that a retry can begin a new one and an
+     * error leaves the connection clean. A caller's transaction is not ours
+     * to roll back.
+     */
+    private function persistInTransaction(Connection $db, Goal $g, PersonalizedPathResult $candidate, bool $ownsTransaction): LearningPath
+    {
+        try {
+            return $db->transaction(fn (): LearningPath => $this->persist($g, $candidate));
+        } catch (Throwable $e) {
+            if ($ownsTransaction && $db->transactionLevel() === 0) {
+                $pdo = $db->getPdo();
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+            }
+
+            throw $e;
+        }
     }
 
     /**

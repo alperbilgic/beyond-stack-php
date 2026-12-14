@@ -21,6 +21,8 @@ use App\Models\LearningPath;
 use App\Models\LearningStep;
 use App\Services\Path\BasicPathGenerator;
 use App\Services\Path\PathGenerationService;
+use Illuminate\Database\DeadlockException;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Sleep;
@@ -219,50 +221,150 @@ class PathGenerationServiceTest extends TestCase
      */
     public function test_overlapping_generate_returns_the_path_the_other_request_committed(): void
     {
-        $file = (string) tempnam(sys_get_temp_dir(), 'path-overlap-');
-        $default = DB::getDefaultConnection();
-        config(['database.connections.path_overlap' => array_merge(
-            (array) config('database.connections.sqlite'),
-            ['database' => $file],
-        )]);
-        DB::setDefaultConnection('path_overlap');
-        $other = null;
-
-        try {
-            $this->artisan('migrate', ['--database' => 'path_overlap'])->assertSuccessful();
+        $this->onSharedDatabaseFile(function (PDO $other, string $connection): void {
             [$goal, $gap] = $this->goalWithGap();
             FakeLlmClient::bind()->willPersonalize($this->personalized($gap));
 
-            $other = new PDO('sqlite:'.$file);
-            $other->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
             $other->exec('BEGIN DEFERRED TRANSACTION');
             $other->exec(
                 'INSERT INTO learning_paths (goal_id, generation_mode, fallback_reason, total_estimated_minutes, status, created_at, updated_at) '
                 ."VALUES ({$goal->id}, 'personalized', NULL, 50, 'active', '2026-12-14 09:00:00', '2026-12-14 09:00:00')"
             );
             $winnerId = (int) $other->lastInsertId();
-
-            $committed = false;
-            Sleep::fake();
-            Sleep::whenFakingSleep(function () use ($other, &$committed): void {
-                if (! $committed) {
-                    $other->exec('COMMIT');
-                    $committed = true;
-                }
-            });
+            $committed = $this->onFirstBackOff(fn () => $other->exec('COMMIT'));
 
             $path = $this->service()->generate($goal, $gap);
 
-            $this->assertTrue($committed, 'The request never backed off from the lock.');
+            $this->assertTrue($committed->value, 'The request never backed off from the lock.');
             $this->assertSame($winnerId, $path->id);
             $this->assertSame(1, LearningPath::where('goal_id', $goal->id)->count());
             $this->assertSame(0, LearningStep::count());
+            $this->assertNoOpenTransaction($connection);
+        });
+    }
+
+    /**
+     * The other request only reads, and holds its read lock while this
+     * request writes. The insert succeeds but the commit is blocked. The
+     * blocked SQLite transaction must be rolled back before the retry, so
+     * that the retry can begin a new one once the reader is done.
+     */
+    public function test_generate_recovers_when_its_commit_is_blocked_by_a_reader(): void
+    {
+        $this->onSharedDatabaseFile(function (PDO $other, string $connection): void {
+            [$goal, $gap] = $this->goalWithGap();
+            FakeLlmClient::bind()->willPersonalize($this->personalized($gap));
+
+            $other->exec('BEGIN DEFERRED TRANSACTION');
+            $this->assertSame(0, (int) $other->query("SELECT count(*) FROM learning_paths WHERE goal_id = {$goal->id}")?->fetchColumn());
+            $released = $this->onFirstBackOff(fn () => $other->exec('ROLLBACK'));
+
+            $path = $this->service()->generate($goal, $gap);
+
+            $this->assertTrue($released->value, 'The commit was never blocked.');
+            $this->assertNoOpenTransaction($connection);
+            $this->assertSame(1, (int) $other->query("SELECT count(*) FROM learning_paths WHERE goal_id = {$goal->id} AND status = 'active'")?->fetchColumn());
+            $this->assertSame(2, (int) $other->query("SELECT count(*) FROM learning_steps WHERE learning_path_id = {$path->id}")?->fetchColumn());
+            $this->assertSame(PathGenerationMode::Personalized, $path->generation_mode);
+        });
+    }
+
+    /**
+     * When the caller already runs a transaction, the lock error is the
+     * caller's to handle: no retry, and the caller's transaction stays open.
+     */
+    public function test_generate_leaves_a_caller_transaction_to_the_caller(): void
+    {
+        $this->onSharedDatabaseFile(function (PDO $other, string $connection): void {
+            [$goal, $gap] = $this->goalWithGap();
+            FakeLlmClient::bind()->willPersonalize($this->personalized($gap));
+
+            $other->exec('BEGIN DEFERRED TRANSACTION');
+            $other->exec(
+                'INSERT INTO learning_paths (goal_id, generation_mode, fallback_reason, total_estimated_minutes, status, created_at, updated_at) '
+                ."VALUES ({$goal->id}, 'personalized', NULL, 50, 'active', '2026-12-14 09:00:00', '2026-12-14 09:00:00')"
+            );
+            $backedOff = $this->onFirstBackOff(fn () => null);
+            $db = DB::connection($connection);
+            $db->beginTransaction();
+
+            try {
+                $this->service()->generate($goal, $gap);
+                $this->fail('The lock error did not reach the caller.');
+            } catch (QueryException|DeadlockException $e) {
+                $this->assertStringContainsString('locked', $e->getMessage());
+            }
+
+            $this->assertFalse($backedOff->value, 'The service retried inside the caller transaction.');
+            $this->assertSame(1, $db->transactionLevel());
+            $this->assertTrue($db->getPdo()->inTransaction());
+
+            $db->rollBack();
+            $other->exec('ROLLBACK');
+            $this->assertNoOpenTransaction($connection);
+        });
+    }
+
+    /**
+     * Runs the test on a temporary database file that the default
+     * connection and a second, raw PDO connection share. A short busy
+     * timeout lets a blocked commit fail fast instead of waiting a minute.
+     *
+     * @param  callable(PDO, string): void  $test
+     */
+    private function onSharedDatabaseFile(callable $test): void
+    {
+        $file = (string) tempnam(sys_get_temp_dir(), 'path-overlap-');
+        $default = DB::getDefaultConnection();
+        config(['database.connections.path_overlap' => array_merge(
+            (array) config('database.connections.sqlite'),
+            ['database' => $file, 'busy_timeout' => 100],
+        )]);
+        DB::setDefaultConnection('path_overlap');
+        $other = null;
+
+        try {
+            $this->artisan('migrate', ['--database' => 'path_overlap'])->assertSuccessful();
+            $other = new PDO('sqlite:'.$file);
+            $other->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+            $other->setAttribute(PDO::ATTR_TIMEOUT, 1);
+
+            $test($other, 'path_overlap');
         } finally {
             $other = null;
             DB::purge('path_overlap');
             DB::setDefaultConnection($default);
             @unlink($file);
         }
+    }
+
+    /**
+     * Fakes the service's back-off sleep and runs the other request's next
+     * move during the first one.
+     *
+     * @return object{value: bool} whether the move ran
+     */
+    private function onFirstBackOff(callable $move): object
+    {
+        $ran = new class
+        {
+            public bool $value = false;
+        };
+        Sleep::fake();
+        Sleep::whenFakingSleep(function () use ($move, $ran): void {
+            if (! $ran->value) {
+                $move();
+                $ran->value = true;
+            }
+        });
+
+        return $ran;
+    }
+
+    private function assertNoOpenTransaction(string $connection): void
+    {
+        $this->assertSame(0, DB::connection($connection)->transactionLevel());
+        $this->assertFalse(DB::connection($connection)->getPdo()->inTransaction(), 'A SQLite transaction was left open.');
     }
 
     public function test_total_minutes_is_sum_of_steps(): void
