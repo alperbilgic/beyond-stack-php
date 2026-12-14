@@ -4,26 +4,44 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Shell;
 
+use App\Enums\GapStatus;
 use App\Enums\GoalStatus;
 use App\Enums\PathStatus;
+use App\Enums\RequirementSource;
+use App\Enums\SkillIntent;
+use App\Enums\SkillLevel;
 use App\Enums\StepStatus;
 use App\Models\Goal;
+use App\Models\GoalRequirement;
 use App\Models\Learner;
 use App\Models\LearnerSkill;
 use App\Models\LearningPath;
 use App\Models\LearningStep;
+use App\Models\Skill;
+use App\Services\Path\PathRevisionService;
+use App\Services\Path\ProgressService;
 use App\Support\CurrentLearner;
+use Database\Seeders\SkillCatalogSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
 /**
- * Fixture rows come from factories made in each test, with no catalog
- * seeding (D20). Slug collisions are covered by LearnerServiceTest.
+ * Fixture rows come from factories made in each test, on top of the seeded
+ * catalog. Slug collisions are covered by LearnerServiceTest.
  */
 class LearnerSwitchTest extends TestCase
 {
     use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->seed(SkillCatalogSeeder::class);
+    }
 
     public function test_home_redirects_to_learner_picker_without_selection(): void
     {
@@ -101,6 +119,175 @@ class LearnerSwitchTest extends TestCase
             ->assertSee('Port a list endpoint')
             ->assertDontSee('Finished intro')
             ->assertDontSee('Import a CV');
+    }
+
+    public function test_dashboard_leads_with_goal_target_skills_and_next_exercise(): void
+    {
+        $learner = Learner::factory()->create();
+        LearnerSkill::factory()->for($learner)->create(['skill_id' => $this->skill('PHP')->id]);
+        $goal = $this->goalFor($learner, ['agreed_outcome' => 'Ship a containerised task API.']);
+        $this->requirement($goal, RequirementSource::Target, 'Docker');
+        $path = LearningPath::factory()->for($goal)->create();
+        LearningStep::factory()->for($path, 'path')->create(['title' => 'Write a Dockerfile']);
+
+        $this->dashboardFor($learner)
+            ->assertSeeInOrder([
+                'Ship a containerised task API.',
+                'Docker',
+                'Next exercise',
+                'Write a Dockerfile',
+                '<h2 class="card-title">Profile</h2>',
+            ], false)
+            ->assertSee(route('path.show', $goal));
+    }
+
+    public function test_target_labels_are_the_target_requirements_when_present(): void
+    {
+        $learner = Learner::factory()->create();
+        $goal = $this->goalFor($learner);
+        $this->requirement($goal, RequirementSource::Outcome, 'SQL');
+        $this->requirement($goal, RequirementSource::Target, 'Docker');
+        $this->requirement($goal, RequirementSource::Target, null, ['custom_skill_name' => 'Event sourcing']);
+        $this->requirement($goal, RequirementSource::Target, 'Redis', ['gap_status' => GapStatus::Excluded]);
+
+        $this->dashboardFor($learner)
+            ->assertViewHas('targetSkillLabels', ['Docker', 'Event sourcing']);
+    }
+
+    public function test_target_labels_fall_back_to_outcome_requirements(): void
+    {
+        $learner = Learner::factory()->create();
+        $goal = $this->goalFor($learner, ['agreed_outcome' => 'Build a task list API.']);
+        $this->requirement($goal, RequirementSource::Outcome, 'Laravel');
+        $this->requirement($goal, RequirementSource::Outcome, 'Laravel');
+        $this->requirement($goal, RequirementSource::Outcome, 'SQL');
+        $this->requirement($goal, RequirementSource::Outcome, 'Redis', ['gap_status' => GapStatus::Excluded]);
+        $this->requirement($goal, RequirementSource::Added, 'Docker');
+
+        $this->dashboardFor($learner)
+            ->assertViewHas('targetSkillLabels', ['Laravel', 'SQL'])
+            ->assertSeeInOrder(['Laravel', 'SQL']);
+    }
+
+    public function test_profile_card_shows_count_and_at_most_six_known_skills(): void
+    {
+        $learner = Learner::factory()->create();
+        $known = [
+            'Git' => SkillLevel::Unknown,
+            'CSS' => SkillLevel::Unknown,
+            'SQL' => SkillLevel::FollowExample,
+            'PHP' => SkillLevel::WorkIndependently,
+            'Java' => SkillLevel::WorkIndependently,
+            'Docker' => SkillLevel::GuideOthers,
+            'AWS' => SkillLevel::FollowExample,
+            'Redis' => SkillLevel::Unknown,
+        ];
+        foreach ($known as $name => $level) {
+            LearnerSkill::factory()->for($learner)->create([
+                'skill_id' => $this->skill($name)->id,
+                'level' => $level,
+            ]);
+        }
+
+        $response = $this->dashboardFor($learner)
+            ->assertViewHas('topKnownSkillLabels', ['Docker', 'Java', 'PHP', 'AWS', 'SQL', 'CSS'])
+            ->assertSee('8 skills in your profile.')
+            ->assertSee(route('profile.show'));
+
+        preg_match('#<ul class="known-skills"[^>]*>(.*?)</ul>#s', (string) $response->getContent(), $list);
+        $this->assertSame(6, substr_count($list[1] ?? '', '<li class="pill'));
+    }
+
+    public function test_known_skill_pills_leave_out_skills_the_learner_wants_to_learn(): void
+    {
+        $learner = Learner::factory()->create();
+        LearnerSkill::factory()->for($learner)->create(['skill_id' => $this->skill('PHP')->id]);
+        LearnerSkill::factory()->for($learner)->create([
+            'skill_id' => $this->skill('Docker')->id,
+            'intent' => SkillIntent::Target,
+        ]);
+
+        $this->dashboardFor($learner)->assertViewHas('topKnownSkillLabels', ['PHP']);
+    }
+
+    public function test_dashboard_progress_matches_path_page(): void
+    {
+        $learner = Learner::factory()->create();
+        $goal = $this->goalFor($learner);
+        $path = LearningPath::factory()->for($goal)->create();
+        $steps = [
+            [StepStatus::Completed, false, 10, 1],
+            [StepStatus::Pending, false, 20, 2],
+            [StepStatus::Pending, false, 25, 3],
+            [StepStatus::Pending, true, 15, 4],
+            // History left by a revision: no longer part of the path's progress.
+            [StepStatus::Completed, false, 40, PathRevisionService::HISTORY_SORT_BASE],
+        ];
+        foreach ($steps as [$status, $optional, $minutes, $order]) {
+            LearningStep::factory()->for($path, 'path')->create([
+                'status' => $status,
+                'is_optional' => $optional,
+                'estimated_minutes' => $minutes,
+                'sort_order' => $order,
+            ]);
+        }
+        $summary = app(ProgressService::class)->summary($path);
+
+        $this->dashboardFor($learner)
+            ->assertViewHas('progressSummary', $summary)
+            ->assertSee('role="progressbar"', false)
+            ->assertSee('1 of 3 done')
+            ->assertSee('45 min left');
+    }
+
+    public function test_dashboard_without_a_goal_offers_to_set_one(): void
+    {
+        $this->dashboardFor(Learner::factory()->create())
+            ->assertViewHas('progressSummary', null)
+            ->assertViewHas('targetSkillLabels', [])
+            ->assertSee(route('goals.create'))
+            ->assertSee('Set a goal')
+            ->assertDontSee('role="progressbar"', false);
+    }
+
+    public function test_dashboard_draft_goal_without_outcome_links_to_the_outcome(): void
+    {
+        $learner = Learner::factory()->create();
+        $goal = $this->goalFor($learner, [
+            'raw_input' => 'Something with containers',
+            'agreed_outcome' => null,
+            'status' => GoalStatus::Draft,
+        ]);
+
+        $this->dashboardFor($learner)
+            ->assertSee('Something with containers')
+            ->assertSee('Write the outcome')
+            ->assertSee(route('goals.outcome', $goal))
+            ->assertDontSee('Review skill gap');
+    }
+
+    public function test_dashboard_goal_without_a_path_links_to_the_gap(): void
+    {
+        $learner = Learner::factory()->create();
+        $goal = $this->goalFor($learner, ['status' => GoalStatus::Draft]);
+
+        $this->dashboardFor($learner)
+            ->assertSee('No path yet')
+            ->assertSee('href="'.route('gap.show', $goal).'">Review skill gap', false)
+            ->assertDontSee('Open path')
+            ->assertDontSee('role="progressbar"', false);
+    }
+
+    public function test_dashboard_renders_a_path_with_no_steps(): void
+    {
+        $learner = Learner::factory()->create();
+        $goal = $this->goalFor($learner);
+        LearningPath::factory()->for($goal)->create();
+
+        $this->dashboardFor($learner)
+            ->assertSee('Every exercise in your path is done.')
+            ->assertSee(route('path.show', $goal))
+            ->assertDontSee('role="progressbar"', false);
     }
 
     public function test_dashboard_keeps_completed_path_and_its_link(): void
@@ -200,5 +387,37 @@ class LearnerSwitchTest extends TestCase
         $feature = (string) file_get_contents(base_path('routes/web/learners.php'));
         $this->assertStringContainsString("'learners.index'", $feature);
         $this->assertStringContainsString("'llm.outage'", $feature);
+    }
+
+    private function skill(string $name): Skill
+    {
+        return Skill::query()->where('name', $name)->firstOrFail();
+    }
+
+    /**
+     * @param  array<string, mixed>  $attributes
+     */
+    private function goalFor(Learner $learner, array $attributes = []): Goal
+    {
+        return Goal::factory()->for($learner)->create($attributes + ['status' => GoalStatus::Active]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $attributes
+     */
+    private function requirement(Goal $goal, RequirementSource $source, ?string $skillName, array $attributes = []): void
+    {
+        GoalRequirement::factory()->for($goal)->create($attributes + [
+            'source' => $source,
+            'skill_id' => $skillName === null ? null : $this->skill($skillName)->id,
+        ]);
+    }
+
+    /**
+     * @return TestResponse<Response>
+     */
+    private function dashboardFor(Learner $learner): TestResponse
+    {
+        return $this->withSession([CurrentLearner::SESSION_KEY => $learner->id])->get('/')->assertOk();
     }
 }
