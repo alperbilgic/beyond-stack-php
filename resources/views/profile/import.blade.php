@@ -4,18 +4,23 @@
 
 @push('styles')
 <style>
-    .sample-options {
+    .sample-choices {
         display: flex;
-        flex-direction: column;
-        gap: 0.5rem;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        gap: var(--space);
     }
 
-    .sample-options label {
+    .sample-choice {
         display: flex;
-        align-items: center;
-        gap: 0.5rem;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0.25rem;
         min-width: 0;
-        overflow-wrap: anywhere;
+    }
+
+    .sample-choice label {
+        font-weight: 600;
     }
 </style>
 @endpush
@@ -65,18 +70,14 @@
 
     <x-card title="Use a sample CV">
         <p class="muted">Both samples are fictional.</p>
-        <form method="POST" action="{{ route('profile.import.store') }}" class="stack">
+        <form method="POST" action="{{ route('profile.import.store') }}" class="sample-choices">
             @csrf
-            <fieldset class="sample-options">
-                <legend>Sample CV</legend>
-                @foreach ($samples as $slug => $label)
-                    <label for="sample-{{ $slug }}">
-                        <input id="sample-{{ $slug }}" type="radio" name="sample" value="{{ $slug }}" @checked($loop->first)>
-                        {{ $label }}
-                    </label>
-                @endforeach
-            </fieldset>
-            <div><button type="submit" class="btn btn-primary">Read sample</button></div>
+            @foreach ($samples as $slug => $label)
+                <div class="sample-choice">
+                    <label for="sample-{{ $slug }}">Fictional CV: {{ $label }}</label>
+                    <button type="submit" id="sample-{{ $slug }}" class="btn btn-secondary" name="sample" value="{{ $slug }}">{{ $label }}</button>
+                </div>
+            @endforeach
         </form>
     </x-card>
 @endsection
