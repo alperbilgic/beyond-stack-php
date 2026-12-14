@@ -41,7 +41,7 @@ post_max_size=16M
 display_errors=Off
 ```
 
-The wider `post_max_size` and `display_errors=Off` matter because a request over `post_max_size` never reaches the form: with `display_errors` on, the built-in server answers 200 with only a PHP warning.
+The wider `post_max_size` and `display_errors=Off` matter because a request over `post_max_size` never reaches the form: with `display_errors` on, the built-in server answers 200 with a PHP warning and, in debug mode, an error page instead of the app's message.
 
 Either add these lines to the `php.ini` that `php --ini` reports and restart the server, or apply them to one run:
 
