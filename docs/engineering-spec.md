@@ -150,7 +150,7 @@ Keep schema normalized, simple, and fully backed by Laravel migrations + factori
 
 ## 5. Mandatory Acceptance Test Matrix
 
-Implement automated Feature tests covering every item in `docs/product-spec.md` § Acceptance walkthrough (`tests/Feature/AcceptanceWalkthroughTest.php`):
+Implement automated Feature tests covering every item in `docs/product-spec.md` § Acceptance walkthrough (`tests/Feature/Acceptance/Walkthrough1Test.php` … `Walkthrough7Test.php`, one per walkthrough):
 
 1. **Walkthrough 1 (CV import & partial levels):** Import CV mentioning Django, REST APIs, SQL; correct one match; proceed without rating SQL; confirm raw CV text is discarded and learner reaches first exercise.
 2. **Walkthrough 2 (Catalog target vs concrete goal):** Select Laravel from catalog and edit proposed outcome; separately enter concrete project goal and go straight to gap preview; save and reopen profile, goal, and agreed outcome.

@@ -6,9 +6,9 @@ Key architectural and product decisions made while building this solution, linke
 
 | | |
 |---|---|
-| Stack you built in | PHP (PHP 8.6, Laravel 13, SQLite, Blade) |
+| Stack you built in | PHP (PHP 8.3+, developed on PHP 8.5, Laravel 13, SQLite, Blade) |
 | Interface (API, CLI, UI, other) | Web UI (server-rendered Blade) |
-| Coding agent(s) and model(s) | Antigravity CLI (Gemini 4 / Claude Sonnet) + Fleet orchestrator |
+| Coding agent(s) and model(s) | Fleet orchestrator with Claude Code (Opus, Sonnet), Codex (GPT) and Antigravity (Gemini 4) |
 | LLM used in the agent feature | OpenAI-compatible HTTP API with deterministic PHP fallback |
 | Extensions built, if any | Planned: unlisted skill review queue, daily 20-minute time budget |
 
@@ -25,3 +25,32 @@ Key architectural and product decisions made while building this solution, linke
 - **Agent's role:** Asked the agent to audit starter-kit rules, install PHP/Composer, scaffold Laravel 13, write `docs/engineering-spec.md`, `AGENTS.md`, and submission hygiene scripts. Steered the setup to pre-assign Decision IDs (`D1`–`D7`) and forbid squash/rebase so parallel implementation tasks preserve worklog traceability.
 - **Commits:** *(recorded in `Decision: D1` commits)*
 - **Looking back:** Starting with `composer check` and `check-submission.sh` before domain coding keeps every later commit idiomatic and verifiable.
+
+### D4. Explainable gap analysis over a curated capability library
+
+- **When:** day 1
+- **Area:** domain logic
+- **Context:** The learner must see what carries over and what needs practice, correct it, and get the same core behavior when no LLM is available. Catalog names alone do not say what an outcome requires.
+- **Options considered:**
+  - Let the LLM decide requirements and skips from free text.
+  - Derive requirements from the `skills.json` parent/child graph alone.
+  - A curated, typed PHP capability library that LLM output is validated against.
+- **Choice:** Four skill levels (`unknown`, `follow_example`, `work_independently`, `guide_others`). Each requirement is `carries_over`, `needs_practice` or `uncertain`, or `excluded` by a scope edit. Ask a clarifying question only when the answer changes an exercise, and allow skipping it. Support three edits: "I already know X", "X is out of scope", "Also learn Y". `CapabilityLibrary` maps outcome keywords to capabilities with prerequisites and exercise variants; unmatched outcomes and unlisted skills get generic or custom ones.
+- **Why:** Walkthroughs 1–6 must pass with the LLM off, and typed code is testable and checked by PHPStan. Trade-off: the library covers only the outcomes someone curated.
+- **Agent's role:** A planning agent turned engineering spec §3.3 into these rules and shared contracts before any domain code was written.
+- **Commits:** *(recorded in `Decision: D4` commits)*
+- **Looking back:** to fill at the end
+
+### D5. Optional LLM behind one interface, with deterministic fallbacks
+
+- **When:** day 1
+- **Area:** agent feature, resilience
+- **Context:** The LLM has to improve CV extraction, goal interpretation and path personalization, and none of these may block the learner when a call fails.
+- **Options considered:**
+  - A vendor SDK, which ties the app to one provider and adds a dependency.
+  - A small client on Laravel's HTTP client for any OpenAI-compatible endpoint.
+- **Choice:** `LlmClientInterface` with an OpenAI-compatible client configured in `.env`, a timeout, retries on transient errors and strict response validation. Disabled, forced outage, transport error and invalid response all count as unavailable. Each feature then says so on screen and takes its deterministic path: catalog matcher for CVs; goal interpretation keeps the raw goal text, lets the learner write the outcome and pick skills, and offers a labeled "Basic suggestion (LLM unavailable)" when one exists; and a `Basic path (LLM unavailable)` with **Retry personalization**.
+- **Why:** Provider choice stays a configuration change, and a bad response is never partly saved. Trade-off: the fallbacks are plainer than LLM output and are extra code to maintain.
+- **Agent's role:** A planning agent fixed the interface, failure reasons and on-screen behavior in the shared contracts so parallel workers build against the same names.
+- **Commits:** *(recorded in `Decision: D5` commits)*
+- **Looking back:** to fill at the end
