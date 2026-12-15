@@ -96,7 +96,9 @@ final class GoalService
     public function describe(Learner $learner, string $raw): array
     {
         $interpretation = $this->interpreter->interpret($raw, []);
-        $targetSkills = ! $interpretation->isConcrete
+        $outcome = trim((string) ($interpretation->suggestedOutcome ?? $raw));
+        $hasCuratedOutcome = $outcome !== '' && $this->capabilities->matchOutcome($outcome) !== [];
+        $targetSkills = (! $interpretation->isConcrete || ! $hasCuratedOutcome)
             ? $this->loadSkillsInOrder($interpretation->targetSkillIds)
             : [];
 

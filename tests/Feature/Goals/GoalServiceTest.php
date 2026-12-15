@@ -312,6 +312,32 @@ class GoalServiceTest extends TestCase
         }
     }
 
+    public function test_describe_keeps_target_skills_for_concrete_non_curated_outcomes(): void
+    {
+        $learner = Learner::factory()->create();
+        $docker = Skill::query()->where('name', 'Docker')->firstOrFail();
+        $terraform = Skill::query()->where('name', 'Terraform')->firstOrFail();
+
+        FakeLlmClient::bind()->willInterpret(new GoalInterpretationResult(
+            rawGoal: 'Build a containerized platform with Terraform',
+            suggestedOutcome: 'Build a containerized platform with Terraform.',
+            goalType: GoalType::Project,
+            targetSkillIds: [$docker->id, $terraform->id],
+            isConcrete: true,
+            scopeNotes: null,
+            mode: InterpretationMode::Llm,
+            fallbackReason: null,
+        ));
+
+        $result = $this->service()->describe($learner, 'Build a containerized platform with Terraform');
+
+        $this->assertTrue($result['isConcrete']);
+        $this->assertSame(
+            [$docker->id, $terraform->id],
+            $result['goal']->requirements()->orderBy('id')->pluck('skill_id')->all(),
+        );
+    }
+
     private function service(): GoalService
     {
         return app(GoalService::class);
